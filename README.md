@@ -43,7 +43,7 @@ createWrapGit({
   includePrivate: false, // list private repositories the token can see
   timeout: 20_000,       // per attempt, in ms
   retries: 2,            // for network errors, 5xx and short rate limits
-  concurrency: 8,
+  concurrency: 6,
   cache: memoryCache(),  // any { get, set } store, or false
   cacheTtl: 300_000,
   endpoint,              // GitHub Enterprise

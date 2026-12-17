@@ -58,6 +58,7 @@ const LOGIN = /^[a-z\d][a-z\d_-]{0,99}$/i;
 // GitHub abandons a query after about ten seconds, so these are set by time rather than by rate-limit cost.
 const FULL: Detail = { repositories: 100, languages: 10 };
 const REDUCED: Detail = { repositories: 25, languages: 5 };
+const LIGHT: Detail = { repositories: 8, languages: 3 };
 const TOTALS_PER_QUERY = 10;
 
 const SORT = { stars: "STARGAZERS", pushed: "PUSHED_AT", created: "CREATED_AT" } as const;
@@ -79,7 +80,7 @@ const chunk = <T>(items: T[], size: number): T[][] =>
 
 const isTooHeavy = (error: unknown): boolean =>
   error instanceof WrapGitError &&
-  (error.code === "QUERY_TOO_LARGE" || error.code === "TIMEOUT" || error.httpStatus === 502 || error.httpStatus === 504);
+  (error.code === "QUERY_TOO_LARGE" || error.code === "TIMEOUT" || [499, 502, 504].includes(error.httpStatus ?? 0));
 
 export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
   const { includePrivate = false, ...transportOptions } = options;
@@ -102,8 +103,8 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
       );
       return toYear(year, user.year, includePrivate);
     } catch (error) {
-      if (!isTooHeavy(error) || detail === REDUCED) throw error;
-      return loadYear(login, year, REDUCED);
+      if (!isTooHeavy(error) || detail === LIGHT) throw error;
+      return loadYear(login, year, detail === FULL ? REDUCED : LIGHT);
     }
   };
 

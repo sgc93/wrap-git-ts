@@ -42,6 +42,12 @@ test("a year too heavy at full size is read with fewer repositories", async () =
   assert.equal(calls.length, 2);
 });
 
+test("a year GitHub keeps dropping is read at the lightest size", async () => {
+  const { fetch } = fakeFetch((call) => (call.query.includes("maxRepositories: 8)") ? answer(call) : { status: 499, body: undefined }));
+  const year = await createWrapGit({ token: "t", fetch, retries: 0 }).year("a", 2024);
+  assert.equal(year.total, 10);
+});
+
 test("totals batches many accounts and groups them by login", async () => {
   const { fetch, calls } = fakeFetch(answer);
   const result = await createWrapGit({ token: "t", fetch }).totals(["a", "b", "c"], Array.from({ length: 10 }, (_, i) => 2015 + i));

@@ -40,7 +40,8 @@ interface GraphQLBody {
 }
 
 const MAX_WAIT_SECONDS = 10;
-const TRANSIENT = new Set([500, 502, 503, 504]);
+// 499 is undocumented: GitHub sends it when it drops a slow query under load.
+const TRANSIENT = new Set([499, 500, 502, 503, 504]);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -103,7 +104,7 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
     timeout = 20_000,
     retries = 2,
     cacheTtl = 5 * 60_000,
-    concurrency = 8,
+    concurrency = 6,
     userAgent = "wrap-git"
   } = options;
   const cache = options.cache === false ? null : (options.cache ?? memoryCache());
