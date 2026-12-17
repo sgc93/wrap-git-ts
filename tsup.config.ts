@@ -1,10 +1,10 @@
-import {defineConfig} from 'tsup';
+import { defineConfig } from "tsup";
 
 export default defineConfig({
-    format: ['cjs', 'esm'],
-    entry: ['./src/index.ts'],
-    dts: true,
-    shims: true,
-    clean: true,
-    skipNodeModulesBundle:true,
-})
+  entry: { index: "src/index.ts", stats: "src/stats/index.ts" },
+  format: ["esm", "cjs"],
+  target: "es2022",
+  dts: true,
+  clean: true,
+  treeshake: true
+});
