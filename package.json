@@ -1,7 +1,7 @@
 {
   "name": "wrap-git",
   "version": "4.0.0",
-  "description": "Typed, zero-dependency GitHub profile and yearly recap data: contributions, streaks, languages, repositories and highlights in a single request.",
+  "description": "Typed, zero-dependency GitHub data: profiles, yearly recaps, contributions, streaks, languages and repositories.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
