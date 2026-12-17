@@ -1,97 +1,82 @@
-# Wrap-Git
+# wrap-git
 
-wrap-git is a powerful Node.js package that provides an easy way to interact with the GitHub API, `supporting both JavaScript and TypeScript`.  
-It wraps various endpoints and operations, enabling developers to access and summarize GitHub data with minimal effort.  
-This package simplifies data retrieval and analysis from GitHub, making it an excellent choice for integrating GitHub functionalities into your applications.
-
-## Features
-
-- Fetch user profiles and filter screen data.
-- Fetch and filter `commits`, `repositories`, `contributions` and `languages` coverages.
-- Analyze commits and contributions per each year.
-- Analyze repos — tops, star counts, and details.
-- Analyze language coverage including repo count, top languages, and percentages.
-- Calculate `Line of Code (LOC)` - total and per each language.
-- Calcuate `longest sreak`, `effective day` and `effective month`.
-- Calculate `GitHub Rank` using Commulative distributions functions.
-
-## Installation
-
-Install the package using npm:
+Typed GitHub profile and year-in-review data: contributions, streaks, languages, repositories and highlights. Zero dependencies, ESM and CommonJS, Node 18+.
 
 ```bash
 npm install wrap-git
 ```
-or with yarn:
 
-```bash
-yarn add wrap-git
-```
-
-## Usage
-You can use the package by importing individual methods or use the default export.
-
-### Option A — Named imports
 ```ts
-  import {   getGitHubUser,
-  getGitHubCommits,
-  getGitHubContributions,
-  getGitHubContributionTypesPerYear,
-  getGitHubYearlyContributions,
-  getGitHubLanguages,
-  getGitHubRepos,
-  getGitHubPinnedRepos,
-  getMonthlyContributions,
-  getGitHubLanguagesByYear,
-  getGitHubYearlyRecap,
-  WrapGitError } from "wrap-git";
+import { createWrapGit } from "wrap-git";
 
+const git = createWrapGit({ token: process.env.GITHUB_TOKEN });
 
-  const userProfile = await getGitHubUser('sgc93', token);  // don't forget to handle errors
+const recap = await git.recap("sindresorhus", 2025);
+
+recap.year.total;             // 2661
+recap.rhythm.longestStreak;   // { length: 82, start: "2025-08-26", end: "2025-11-15" }
+recap.year.languages[0];      // { name: "JavaScript", share: 57.6, ... }
 ```
 
-### Option B — Default import
+A token is required, because GitHub's GraphQL API has no anonymous access. A classic token with no scopes is enough for public data. Keep it on the server.
+
+## Methods
+
+| Method | Returns | Requests |
+| --- | --- | --- |
+| `profile(login)` | Identity, counts, stars, active years | 1 |
+| `year(login, year)` | Daily counts, totals, repositories, languages, top pull request | 1 |
+| `recap(login, year?)` | Profile, year, rhythm, change on the year before, rank | 3, in parallel |
+| `timeline(login)` | Every year on record | 1 + one per year, in parallel |
+| `totals(login \| logins, years)` | Yearly totals for one or many accounts | 1 per 10 account-years |
+| `repositories(login, options?)` | Repositories, sorted and limited | 1 per 100 |
+| `pinned(login)` | Pinned repositories | 1 |
+| `viewer()` | The token's own account, and what the token can see | 1 |
+
+`git.usage` reports requests, retries, cache hits and rate-limit points spent.
+
+## Options
+
 ```ts
-  import wrapGit from "wrap-git";
-
-  const { getGitHubUser,
-  getGitHubCommits,
-  getGitHubContributions,
-  getGitHubContributionTypesPerYear,
-  getGitHubYearlyContributions,
-  getGitHubRepos,
-  getGitHubPinnedRepos,
-  getGitHubYearlyRecap,
-  WrapGitError } = wrapGit;
-
-  const userProfile = await getGitHubUser('sgc93', token);  // don't forget to handle errors
+createWrapGit({
+  token,
+  includePrivate: false, // list private repositories the token can see
+  timeout: 20_000,       // per attempt, in ms
+  retries: 2,            // for network errors, 5xx and short rate limits
+  concurrency: 6,
+  cache: memoryCache(),  // any { get, set } store, or false
+  cacheTtl: 300_000,
+  endpoint,              // GitHub Enterprise
+  fetch
+});
 ```
 
-### Types
+## Statistics without a token
+
+`wrap-git/stats` holds the pure functions, safe to use in the browser.
+
 ```ts
-  import type { GitHubProfile,
-  GitHubCommit,
-  GitHubLanguage,
-  GitHubRepo,
-  GitHubContribution,
-  MonthlyContribution } from "wrap-git";
-  
+import { rhythm, longestStreak, languageShares, rank } from "wrap-git/stats";
 ```
 
-## Contributing
+## Errors
 
-We welcome contributions! Feel free to submit issues or create pull requests.
+Every failure is a `WrapGitError` with a `code`, and `httpStatus` and `retryAfter` when GitHub provides them.
 
-1. Fork the repository.
-2. Create a new branch.
-3. Make your changes.
-4. Submit a pull request.
+`UNAUTHORIZED` · `FORBIDDEN` · `NOT_FOUND` · `RATE_LIMIT_EXCEEDED` · `QUERY_TOO_LARGE` · `BAD_REQUEST` · `GITHUB_API_ERROR` · `NETWORK_ERROR` · `TIMEOUT`
+
+## Reading the numbers
+
+- **`total` includes private work** when the account chooses to show it. `restricted` says how much of it GitHub counts without describing. Commits, pull requests, issues and reviews cover only the rest.
+- **Languages are weighted by commits.** They show where the year's work went, not which repository is largest. GitHub lists at most 100 repositories a year.
+- **`profile.stars`** covers the 100 most-starred public repositories.
+- **`rank` is a heuristic** with fixed weights, not a measured position among GitHub users.
+- **Private repository names** are left out unless `includePrivate` is set. Their work still counts towards totals and languages.
+
+## Upgrading from 3.x
+
+See the [changelog](./CHANGELOG.md#400).
 
 ## License
 
-This project is licensed under the MIT License. See the LICENSE file for details
-
-## Author
-
-Developed and maintained by [smachew G.](https://github.com/sgc93).
-Built with ❤️ using Node.js and TypeScript.
+MIT © [Smachew Gedefaw](https://github.com/sgc93)
