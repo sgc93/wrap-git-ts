@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.2.0
+
+### Added
+
+- `createPublicWrapGit()`: a client that needs no token. It reads profiles and repositories from the REST API and calendars from the public contributions page, and offers `profile`, `year`, `timeline`, `totals`, `recap`, `lifetime` and `repositories` with narrower `Public*` result types.
+- `publicLifetime` in `wrap-git/stats`: a lifetime from daily counts and repositories alone.
+- `mode` on both clients, and `usage.limit`.
+- The error code `PUBLIC_DATA_CHANGED`, for a public page that no longer reads as expected.
+- `npm run test:live`, which checks the public sources against GitHub itself.
+
+### Changed
+
+- Without a token, `createWrapGit` now points to `createPublicWrapGit()` in its `UNAUTHORIZED` message.
+
 ## 4.1.0
 
 ### Added

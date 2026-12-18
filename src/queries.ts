@@ -1,4 +1,4 @@
-export const RATE_LIMIT = `rateLimit { cost remaining resetAt }`;
+export const RATE_LIMIT = `rateLimit { cost limit remaining resetAt }`;
 
 export const PROFILE_FIELDS = `
   login name bio avatarUrl url company location websiteUrl createdAt

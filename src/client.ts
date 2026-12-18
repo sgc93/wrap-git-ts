@@ -1,3 +1,4 @@
+import { checkLogin, checkYear, noUser } from "./check.ts";
 import { WrapGitError } from "./error.ts";
 import { toProfile, toRepository, toTotals, toYear } from "./map.ts";
 import {
@@ -31,6 +32,7 @@ export interface RepositoriesOptions {
 }
 
 export interface WrapGit {
+  readonly mode: "token";
   /** Identity, counts and the years with activity. */
   profile(login: string): Promise<Profile>;
   /** One calendar year: daily counts, totals, repositories and languages. */
@@ -56,8 +58,6 @@ interface Detail {
   languages: number;
 }
 
-const FIRST_YEAR = 2005;
-const LOGIN = /^[a-z\d][a-z\d_-]{0,99}$/i;
 // GitHub abandons a query after about ten seconds, so these are set by time rather than by rate-limit cost.
 const FULL: Detail = { repositories: 100, languages: 10 };
 const REDUCED: Detail = { repositories: 25, languages: 5 };
@@ -65,18 +65,6 @@ const LIGHT: Detail = { repositories: 8, languages: 3 };
 const TOTALS_PER_QUERY = 10;
 
 const SORT = { stars: "STARGAZERS", pushed: "PUSHED_AT", created: "CREATED_AT" } as const;
-
-const checkLogin = (login: string): string => {
-  if (typeof login !== "string" || !LOGIN.test(login))
-    throw new WrapGitError("BAD_REQUEST", `"${login}" is not a valid GitHub username.`);
-  return login;
-};
-
-const checkYear = (year: number): number => {
-  if (!Number.isInteger(year) || year < FIRST_YEAR || year > new Date().getUTCFullYear())
-    throw new WrapGitError("BAD_REQUEST", `${year} is not a year GitHub has data for.`);
-  return year;
-};
 
 const chunk = <T>(items: T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
@@ -94,7 +82,7 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
       `query($login: String!) { ${RATE_LIMIT} user(login: $login) { ${fields} } }`,
       { login: checkLogin(login) }
     );
-    if (!data.user) throw new WrapGitError("NOT_FOUND", `No GitHub user is called "${login}".`);
+    if (!data.user) throw noUser(login);
     return data.user;
   };
 
@@ -140,6 +128,7 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
   }
 
   const client: WrapGit = {
+    mode: "token",
     usage: transport.usage,
     totals,
 

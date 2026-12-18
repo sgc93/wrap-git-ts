@@ -18,7 +18,49 @@ recap.rhythm.longestStreak;   // { length: 82, start: "2025-08-26", end: "2025-1
 recap.year.languages[0];      // { name: "JavaScript", share: 57.6, ... }
 ```
 
-A token is required, because GitHub's GraphQL API has no anonymous access. A classic token with no scopes is enough for public data. Keep it on the server.
+A classic token with no scopes is enough for public data. Keep it on the server. With no token at all, `createPublicWrapGit()` still reads calendars, profiles and public repositories.
+
+## Without a token
+
+`createPublicWrapGit()` reads what GitHub shows a signed-out visitor: the REST API for profiles and repositories, and the contributions page for calendars.
+
+```ts
+import { createPublicWrapGit } from "wrap-git";
+
+const git = createPublicWrapGit();
+
+const life = await git.lifetime("torvalds");
+
+life.total;                // every contribution the profile shows
+life.rhythm.longestStreak; // counted across year boundaries
+```
+
+| Method | Without a token | Requests |
+| --- | --- | --- |
+| `profile(login)` | Identity, followers and the public repository count. No organisations, pull request or issue counts, or stars | 1 to the API |
+| `year(login, year)` | `year`, `total` and `days`. No split into commits, pull requests, issues and reviews, no repositories, no languages | 1 page |
+| `timeline(login)` | The same, for every year since the account was created | 1 to the API + one page per year |
+| `totals(login \| logins, years)` | `year` and `total` | 1 page per account-year |
+| `recap(login, year?)` | Profile, year, rhythm and the change on the year before. No rank | 1 to the API + 2 pages |
+| `lifetime(login)` | Days, rhythm, yearly rows, repositories and milestones. No split by kind, no languages, no most-committed repositories | `timeline` + `repositories` |
+| `repositories(login, options?)` | Owned public repositories, in the same shape as with a token | 1 to the API per 100 |
+| `pinned`, `viewer` | Not available | |
+
+Results have their own types (`PublicProfile`, `PublicYear`, `PublicRecap`, `PublicLifetime`), where a field that needs a token is absent rather than zero. `git.mode` is `"public"` or `"token"`.
+
+Use a token in anything you ship:
+
+- **The limit is 60 API requests an hour for each network address**, shared with everything else at that address. A token gets 5,000. Calendar pages do not count against it, though GitHub may slow an address that asks for many.
+- **The calendar comes from a web page, not an API.** If GitHub changes that page, calls fail with `PUBLIC_DATA_CHANGED` instead of returning wrong numbers, until wrap-git is updated.
+- **A browser cannot read that page**, because GitHub sends no CORS header with it. Pass `calendarUrl: (login, year) => string`, pointing at a server of yours that returns the same HTML. Profiles and repositories work in a browser as they are.
+
+The first public call prints one line saying so. `quiet: true` turns it off. The other options are those of `createWrapGit`, without `token`, `endpoint` and `includePrivate`.
+
+An app that uses a token when it has one:
+
+```ts
+const git = token ? createWrapGit({ token }) : createPublicWrapGit();
+```
 
 ## Methods
 
@@ -34,7 +76,7 @@ A token is required, because GitHub's GraphQL API has no anonymous access. A cla
 | `pinned(login)` | Pinned repositories | 1 |
 | `viewer()` | The token's own account, and what the token can see | 1 |
 
-`git.usage` reports requests, retries, cache hits and rate-limit points spent.
+`git.usage` reports requests, retries, cache hits, rate-limit points spent, and the hourly limit with what is left of it.
 
 ### Lifetime
 
@@ -66,19 +108,19 @@ createWrapGit({
 });
 ```
 
-## Statistics without a token
+## Statistics on their own
 
-`wrap-git/stats` holds the pure functions, safe to use in the browser.
+`wrap-git/stats` holds the pure functions, which make no requests and are safe to use in the browser.
 
 ```ts
-import { rhythm, longestStreak, lifetime, languageShares, rank } from "wrap-git/stats";
+import { rhythm, longestStreak, lifetime, publicLifetime, languageShares, rank } from "wrap-git/stats";
 ```
 
 ## Errors
 
 Every failure is a `WrapGitError` with a `code`, and `httpStatus` and `retryAfter` when GitHub provides them.
 
-`UNAUTHORIZED` · `FORBIDDEN` · `NOT_FOUND` · `RATE_LIMIT_EXCEEDED` · `QUERY_TOO_LARGE` · `BAD_REQUEST` · `GITHUB_API_ERROR` · `NETWORK_ERROR` · `TIMEOUT`
+`UNAUTHORIZED` · `FORBIDDEN` · `NOT_FOUND` · `RATE_LIMIT_EXCEEDED` · `QUERY_TOO_LARGE` · `BAD_REQUEST` · `GITHUB_API_ERROR` · `NETWORK_ERROR` · `TIMEOUT` · `PUBLIC_DATA_CHANGED`
 
 ## Reading the numbers
 
@@ -87,6 +129,10 @@ Every failure is a `WrapGitError` with a `code`, and `httpStatus` and `retryAfte
 - **`profile.stars`** covers the 100 most-starred public repositories.
 - **`rank` is a heuristic** with fixed weights, not a measured position among GitHub users.
 - **Private repository names** are left out unless `includePrivate` is set. Their work still counts towards totals and languages.
+- **Public calendars are the profile page's**, which can differ a little from the API's. Of five account-years compared in December 2026, two matched exactly and three were within 1%, with single contributions falling on a neighbouring day.
+- **Public `profile.years`** starts at the year the account was created and can include empty years.
+- **Public `openIssues`** counts open pull requests too, as the REST API does.
+- **Public language colours** come from a built-in table of about 150 languages, with grey for the rest.
 
 ## Upgrading from 3.x
 

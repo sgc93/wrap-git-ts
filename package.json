@@ -1,7 +1,7 @@
 {
   "name": "wrap-git",
-  "version": "4.1.0",
-  "description": "Typed, zero-dependency GitHub data: profiles, yearly and lifetime recaps, contributions, streaks, languages and repositories.",
+  "version": "4.2.0",
+  "description": "Typed, zero-dependency GitHub data, with or without a token: profiles, yearly and lifetime recaps, contributions, streaks, languages and repositories.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -41,6 +41,7 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:live": "node --test \"test/live/*.live.ts\"",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },
   "repository": {
