@@ -13,9 +13,10 @@ import {
   type YearNode
 } from "./queries.ts";
 import { rhythm } from "./stats/calendar.ts";
+import { lifetime } from "./stats/lifetime.ts";
 import { rank } from "./stats/rank.ts";
 import { createTransport, type TransportOptions, type Usage } from "./transport.ts";
-import type { Profile, Recap, Repository, Viewer, Year, YearTotals } from "./types.ts";
+import type { Lifetime, Profile, Recap, Repository, Viewer, Year, YearTotals } from "./types.ts";
 
 export interface WrapGitOptions extends TransportOptions {
   /** Include private repositories the token can see. Off by default, so their names cannot leak into public pages. */
@@ -41,6 +42,8 @@ export interface WrapGit {
   totals(logins: string[], years: number[]): Promise<Record<string, YearTotals[]>>;
   /** Everything a year in review needs. */
   recap(login: string, year?: number): Promise<Recap>;
+  /** Every year joined into one record: totals, streaks across years, languages, repositories and dated milestones. */
+  lifetime(login: string): Promise<Lifetime>;
   repositories(login: string, options?: RepositoriesOptions): Promise<Repository[]>;
   pinned(login: string): Promise<Repository[]>;
   /** The account the token belongs to. */
@@ -175,6 +178,11 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
           followers: profile.followers
         })
       };
+    },
+
+    async lifetime(login) {
+      const [profile, years, repositories] = await Promise.all([client.profile(login), client.timeline(login), client.repositories(login)]);
+      return lifetime({ profile, years, repositories });
     },
 
     async repositories(login, { limit = Infinity, affiliation = "owner", sort = "stars" } = {}) {

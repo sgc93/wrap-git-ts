@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.1.0
+
+### Added
+
+- `lifetime(login)`: every year joined into one record, with streaks and breaks that cross a new year, a running total per year, languages weighed by each year's commits, repositories and dated milestones.
+- `lifetime` in `wrap-git/stats`, the same work from years you already hold.
+
 ## 4.0.0
 
 A rewrite around a single client. A full recap now takes 3 requests in parallel instead of 9 to 33 in sequence.
