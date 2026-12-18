@@ -28,12 +28,27 @@ A token is required, because GitHub's GraphQL API has no anonymous access. A cla
 | `year(login, year)` | Daily counts, totals, repositories, languages, top pull request | 1 |
 | `recap(login, year?)` | Profile, year, rhythm, change on the year before, rank | 3, in parallel |
 | `timeline(login)` | Every year on record | 1 + one per year, in parallel |
+| `lifetime(login)` | Every year joined into one record | `timeline` + `repositories`, in parallel |
 | `totals(login \| logins, years)` | Yearly totals for one or many accounts | 1 per 10 account-years |
 | `repositories(login, options?)` | Repositories, sorted and limited | 1 per 100 |
 | `pinned(login)` | Pinned repositories | 1 |
 | `viewer()` | The token's own account, and what the token can see | 1 |
 
 `git.usage` reports requests, retries, cache hits and rate-limit points spent.
+
+### Lifetime
+
+```ts
+const life = await git.lifetime("octocat");
+
+life.total;                // every contribution on record
+life.rhythm.longestStreak; // counted across year boundaries
+life.years;                // one row per calendar year, with a running total
+life.languages;            // each year weighed by its commits
+life.milestones;           // dated: joined, first contribution, 1,000th, longest streak...
+```
+
+`life.days` is one unbroken line of days from the first active one to the last, and `life.quartiles` gives one scale for shading any year. If you already hold the years, `lifetime({ profile, years, repositories })` from `wrap-git/stats` does the same work without a request.
 
 ## Options
 
@@ -56,7 +71,7 @@ createWrapGit({
 `wrap-git/stats` holds the pure functions, safe to use in the browser.
 
 ```ts
-import { rhythm, longestStreak, languageShares, rank } from "wrap-git/stats";
+import { rhythm, longestStreak, lifetime, languageShares, rank } from "wrap-git/stats";
 ```
 
 ## Errors

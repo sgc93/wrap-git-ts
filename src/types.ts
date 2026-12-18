@@ -143,3 +143,71 @@ export interface Viewer {
   /** A count of zero can mean "none" or "not visible to this token". */
   sees: { privateRepositories: boolean; organizations: boolean };
 }
+
+export interface LifetimeYear extends YearTotals {
+  /** Days of this year on record: fewer than a full year while it is in progress. */
+  days: number;
+  activeDays: number;
+  /** Running total at the end of the year. */
+  cumulative: number;
+  /** Public repositories created, forks left out. */
+  created: number;
+  /** Sunday first. */
+  weekdays: number[];
+  languages: Language[];
+}
+
+export interface LifetimeLanguage {
+  name: string;
+  color: string;
+  /** Percentage, 0–100, with each year counting for as much as its commits. */
+  share: number;
+  /** Years in which it took at least 1% of the commits. */
+  years: number;
+  firstYear: number;
+}
+
+export type Milestone =
+  | { kind: "joined"; date: string }
+  | { kind: "firstContribution"; date: string; count: number }
+  /** The day the running total reached `count`, `after` days from the first active one. */
+  | { kind: "contributions"; date: string; count: number; after: number }
+  | { kind: "firstRepository"; date: string; repository: string }
+  | { kind: "topRepository"; date: string; repository: string; stars: number }
+  | { kind: "longestStreak"; date: string; length: number; end: string }
+  | { kind: "busiestDay"; date: string; count: number };
+
+export interface Lifetime {
+  /** `YYYY-MM-DD` */
+  joined: string;
+  firstDay: string | null;
+  lastDay: string | null;
+  total: number;
+  restricted: number;
+  commits: number;
+  pullRequests: number;
+  issues: number;
+  reviews: number;
+  /** Every day from the first active one to the last on record, gaps filled with zero. */
+  days: Day[];
+  /** Read from `days`, so a streak or a break can cross a new year. */
+  rhythm: Rhythm;
+  /** `month` is 0–11. */
+  busiestMonth: { year: number; month: number; count: number } | null;
+  /** Counts at the quartiles of the active days: one scale for shading any year. */
+  quartiles: [number, number, number];
+  /** One entry per calendar year since the account was created, oldest first. */
+  years: LifetimeYear[];
+  languages: LifetimeLanguage[];
+  repositories: {
+    /** Forks are counted apart and left out of everything else here. */
+    owned: number;
+    forks: number;
+    stars: number;
+    mostStarred: Repository[];
+    /** Summed over each year's most active repositories, so a long tail of small ones is missing. */
+    mostCommitted: { fullName: string; url: string; commits: number; years: number; firstYear: number; lastYear: number }[];
+  };
+  /** In date order. */
+  milestones: Milestone[];
+}
