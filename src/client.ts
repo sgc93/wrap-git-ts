@@ -13,6 +13,7 @@ import {
   type TotalsNode,
   type YearNode
 } from "./queries.ts";
+import type { CallOptions } from "./options.ts";
 import { rhythm } from "./stats/calendar.ts";
 import { lifetime } from "./stats/lifetime.ts";
 import { rank } from "./stats/rank.ts";
@@ -24,7 +25,7 @@ export interface WrapGitOptions extends TransportOptions {
   includePrivate?: boolean;
 }
 
-export interface RepositoriesOptions {
+export interface RepositoriesOptions extends CallOptions {
   /** Stop after this many repositories. */
   limit?: number;
   affiliation?: "owner" | "all";
@@ -34,22 +35,25 @@ export interface RepositoriesOptions {
 export interface WrapGit {
   readonly mode: "token";
   /** Identity, counts and the years with activity. */
-  profile(login: string): Promise<Profile>;
+  profile(login: string, options?: CallOptions): Promise<Profile>;
   /** One calendar year: daily counts, totals, repositories and languages. */
-  year(login: string, year: number): Promise<Year>;
+  year(login: string, year: number, options?: CallOptions): Promise<Year>;
   /** Every year on record, oldest first, each with its 25 most active repositories. */
-  timeline(login: string): Promise<Year[]>;
-  /** Yearly totals for one or many accounts, batched into as few requests as possible. */
-  totals(login: string, years: number[]): Promise<YearTotals[]>;
-  totals(logins: string[], years: number[]): Promise<Record<string, YearTotals[]>>;
+  timeline(login: string, options?: CallOptions): Promise<Year[]>;
+  /**
+   * Yearly totals for one or many accounts, batched into as few requests as possible.
+   * With several, one that does not exist is left out of the result and passed to `onSkipped`.
+   */
+  totals(login: string, years: number[], options?: CallOptions): Promise<YearTotals[]>;
+  totals(logins: string[], years: number[], options?: CallOptions): Promise<Record<string, YearTotals[]>>;
   /** Everything a year in review needs. */
-  recap(login: string, year?: number): Promise<Recap>;
+  recap(login: string, year?: number, options?: CallOptions): Promise<Recap>;
   /** Every year joined into one record: totals, streaks across years, languages, repositories and dated milestones. */
-  lifetime(login: string): Promise<Lifetime>;
+  lifetime(login: string, options?: CallOptions): Promise<Lifetime>;
   repositories(login: string, options?: RepositoriesOptions): Promise<Repository[]>;
-  pinned(login: string): Promise<Repository[]>;
+  pinned(login: string, options?: CallOptions): Promise<Repository[]>;
   /** The account the token belongs to. */
-  viewer(): Promise<Viewer>;
+  viewer(options?: CallOptions): Promise<Viewer>;
   readonly usage: Readonly<Usage>;
 }
 
@@ -69,6 +73,8 @@ const SORT = { stars: "STARGAZERS", pushed: "PUSHED_AT", created: "CREATED_AT" }
 const chunk = <T>(items: T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 
+const isPresent = <T>(value: T | null): value is T => value !== null;
+
 const isTooHeavy = (error: unknown): boolean =>
   error instanceof WrapGitError &&
   (error.code === "QUERY_TOO_LARGE" || error.code === "TIMEOUT" || [499, 502, 504].includes(error.httpStatus ?? 0));
@@ -77,29 +83,31 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
   const { includePrivate = false, ...transportOptions } = options;
   const transport = createTransport(transportOptions);
 
-  const fromUser = async <T>(login: string, fields: string): Promise<T> => {
+  const fromUser = async <T>(login: string, fields: string, { onSkipped }: CallOptions = {}): Promise<T> => {
     const data = await transport.query<{ user: T | null }>(
       `query($login: String!) { ${RATE_LIMIT} user(login: $login) { ${fields} } }`,
       { login: checkLogin(login) }
     );
     if (!data.user) throw noUser(login);
+    data.withheld?.forEach(({ code, message }) => onSkipped?.(new WrapGitError(code, message), login));
     return data.user;
   };
 
-  const loadYear = async (login: string, year: number, detail: Detail): Promise<Year> => {
+  const loadYear = async (login: string, year: number, detail: Detail, options?: CallOptions): Promise<Year> => {
     try {
       const user = await fromUser<{ year: YearNode }>(
         login,
-        collection("year", year, yearFields(detail.repositories, detail.languages))
+        collection("year", year, yearFields(detail.repositories, detail.languages)),
+        options
       );
       return toYear(year, user.year, includePrivate);
     } catch (error) {
       if (!isTooHeavy(error) || detail === LIGHT) throw error;
-      return loadYear(login, year, detail === FULL ? REDUCED : LIGHT);
+      return loadYear(login, year, detail === FULL ? REDUCED : LIGHT, options);
     }
   };
 
-  const loadTotals = async (pairs: [login: string, year: number][]): Promise<YearTotals[]> => {
+  const loadTotals = async (pairs: [login: string, year: number][]): Promise<(YearTotals | null)[]> => {
     const fields = pairs
       .map(
         ([login, year], i) =>
@@ -107,8 +115,11 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
       )
       .join(" ");
     try {
-      const data = await transport.query<Record<string, { c: TotalsNode }>>(`query { ${RATE_LIMIT} ${fields} }`);
-      return pairs.map(([, year], i) => toTotals(year, data[`u${i}`]!.c));
+      const data = await transport.query<Record<string, { c: TotalsNode } | null>>(`query { ${RATE_LIMIT} ${fields} }`, {}, { several: true });
+      return pairs.map(([, year], i) => {
+        const user = data[`u${i}`];
+        return user ? toTotals(year, user.c) : null;
+      });
     } catch (error) {
       if (!isTooHeavy(error) || pairs.length === 1) throw error;
       const half = Math.ceil(pairs.length / 2);
@@ -116,15 +127,21 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
     }
   };
 
-  async function totals(login: string, years: number[]): Promise<YearTotals[]>;
-  async function totals(logins: string[], years: number[]): Promise<Record<string, YearTotals[]>>;
-  async function totals(login: string | string[], years: number[]) {
-    const logins = (Array.isArray(login) ? login : [login]).map(checkLogin);
+  async function totals(login: string, years: number[], options?: CallOptions): Promise<YearTotals[]>;
+  async function totals(logins: string[], years: number[], options?: CallOptions): Promise<Record<string, YearTotals[]>>;
+  async function totals(login: string | string[], years: number[], { onSkipped }: CallOptions = {}) {
+    const logins = [...new Set(Array.isArray(login) ? login : [login])].map(checkLogin);
     years.forEach(checkYear);
     const pairs = logins.flatMap((l) => years.map((y): [string, number] => [l, y]));
     const rows = (await Promise.all(chunk(pairs, TOTALS_PER_QUERY).map(loadTotals))).flat();
-    if (!Array.isArray(login)) return rows;
-    return Object.fromEntries(logins.map((l, i) => [l, rows.slice(i * years.length, (i + 1) * years.length)]));
+    const found: Record<string, YearTotals[]> = {};
+    logins.forEach((l, i) => {
+      const own = rows.slice(i * years.length, (i + 1) * years.length);
+      if (own.every(isPresent)) found[l] = own;
+      else if (!Array.isArray(login)) throw noUser(l);
+      else onSkipped?.(noUser(l), l);
+    });
+    return Array.isArray(login) ? found : found[login];
   }
 
   const client: WrapGit = {
@@ -132,25 +149,25 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
     usage: transport.usage,
     totals,
 
-    async profile(login) {
-      return toProfile(await fromUser<ProfileNode>(login, PROFILE_FIELDS));
+    async profile(login, options) {
+      return toProfile(await fromUser<ProfileNode>(login, PROFILE_FIELDS, options));
     },
 
-    async year(login, year) {
-      return loadYear(login, checkYear(year), FULL);
+    async year(login, year, options) {
+      return loadYear(login, checkYear(year), FULL, options);
     },
 
-    async timeline(login) {
-      const { years } = await client.profile(login);
-      return Promise.all(years.map((year) => loadYear(login, year, REDUCED)));
+    async timeline(login, options) {
+      const { years } = await client.profile(login, options);
+      return Promise.all(years.map((year) => loadYear(login, year, REDUCED, options)));
     },
 
-    async recap(login, year = new Date().getUTCFullYear()) {
+    async recap(login, year = new Date().getUTCFullYear(), options) {
       checkYear(year);
       const [profile, current, [previous]] = await Promise.all([
-        client.profile(login),
-        client.year(login, year),
-        client.totals(login, [year - 1])
+        client.profile(login, options),
+        client.year(login, year, options),
+        client.totals(login, [year - 1], options)
       ]);
       return {
         profile,
@@ -169,37 +186,43 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
       };
     },
 
-    async lifetime(login) {
-      const [profile, years, repositories] = await Promise.all([client.profile(login), client.timeline(login), client.repositories(login)]);
+    async lifetime(login, options) {
+      const [profile, years, repositories] = await Promise.all([
+        client.profile(login, options),
+        client.timeline(login, options),
+        client.repositories(login, options)
+      ]);
       return lifetime({ profile, years, repositories });
     },
 
-    async repositories(login, { limit = Infinity, affiliation = "owner", sort = "stars" } = {}) {
+    async repositories(login, { limit = Infinity, affiliation = "owner", sort = "stars", ...options } = {}) {
       const affiliations = affiliation === "all" ? "[OWNER, ORGANIZATION_MEMBER, COLLABORATOR]" : "[OWNER]";
       const privacy = includePrivate ? "" : "privacy: PUBLIC,";
       const found: Repository[] = [];
       let after: string | null = null;
       do {
-        const { repositories }: { repositories: { pageInfo: { hasNextPage: boolean; endCursor: string }; nodes: RepositoryNode[] } } =
+        const { repositories }: { repositories: { pageInfo: { hasNextPage: boolean; endCursor: string }; nodes: (RepositoryNode | null)[] } } =
           await fromUser(
             login,
             `repositories(first: ${Math.min(100, limit - found.length)}, after: ${JSON.stringify(after)}, ${privacy}
               ownerAffiliations: ${affiliations}, affiliations: ${affiliations}, orderBy: { field: ${SORT[sort]}, direction: DESC }) {
               pageInfo { hasNextPage endCursor } nodes { ${REPOSITORY_FIELDS} }
-            }`
+            }`,
+            options
           );
-        found.push(...repositories.nodes.map(toRepository));
+        found.push(...repositories.nodes.filter(isPresent).map(toRepository));
         after = repositories.pageInfo.hasNextPage ? repositories.pageInfo.endCursor : null;
       } while (after && found.length < limit);
       return found;
     },
 
-    async pinned(login) {
-      const { pinnedItems } = await fromUser<{ pinnedItems: { nodes: RepositoryNode[] } }>(
+    async pinned(login, options) {
+      const { pinnedItems } = await fromUser<{ pinnedItems: { nodes: (RepositoryNode | null)[] } }>(
         login,
-        `pinnedItems(first: 6, types: [REPOSITORY]) { nodes { ... on Repository { ${REPOSITORY_FIELDS} } } }`
+        `pinnedItems(first: 6, types: [REPOSITORY]) { nodes { ... on Repository { ${REPOSITORY_FIELDS} } } }`,
+        options
       );
-      return pinnedItems.nodes.map(toRepository).filter((r) => includePrivate || !r.isPrivate);
+      return pinnedItems.nodes.filter(isPresent).map(toRepository).filter((r) => includePrivate || !r.isPrivate);
     },
 
     async viewer() {

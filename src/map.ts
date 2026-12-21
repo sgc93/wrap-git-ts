@@ -26,7 +26,7 @@ export const toProfile = (node: ProfileNode): Profile => ({
   pullRequests: node.pullRequests.totalCount,
   mergedPullRequests: node.mergedPullRequests.totalCount,
   issues: node.issues.totalCount,
-  stars: node.publicRepositories.nodes.reduce((sum, r) => sum + r.stargazerCount, 0),
+  stars: node.publicRepositories.nodes.reduce((sum, r) => sum + (r?.stargazerCount ?? 0), 0),
   years: [...node.history.contributionYears].sort((a, b) => a - b)
 });
 

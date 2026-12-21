@@ -1,5 +1,5 @@
 import { memoryCache, type CacheStore } from "./cache.ts";
-import { WrapGitError } from "./error.ts";
+import { WrapGitError, type WrapGitErrorCode } from "./error.ts";
 
 export interface TransportOptions {
   token?: string;
@@ -36,16 +36,34 @@ export interface GetOptions {
   limited?: string;
 }
 
+export interface QueryOptions {
+  /** Accept a missing account as `null` when others were asked for in the same query. */
+  several?: boolean;
+}
+
+/** A list item GitHub would not return. */
+export interface Withheld {
+  code: WrapGitErrorCode;
+  message: string;
+}
+
 export interface Transport {
-  query<T>(query: string, variables?: Record<string, unknown>): Promise<T>;
+  /** Repositories GitHub withholds from a list are `null` in the answer, and described in its `withheld`. */
+  query<T>(query: string, variables?: Record<string, unknown>, options?: QueryOptions): Promise<T & { withheld?: Withheld[] }>;
   /** A GET with no token, through the same cache, retries and limits. What `read` returns is what is cached. */
   get<T>(url: string, options: GetOptions, read: (body: string) => T): Promise<T>;
   readonly usage: Readonly<Usage>;
 }
 
+interface GraphQLError {
+  type?: string;
+  path?: (string | number)[];
+  message: string;
+}
+
 interface GraphQLBody {
   data?: Record<string, unknown> | null;
-  errors?: { type?: string; message: string }[];
+  errors?: GraphQLError[];
   message?: string;
 }
 
@@ -100,13 +118,23 @@ const httpError = (res: Response, message: string, limited = "GitHub rate limit 
   return new WrapGitError("GITHUB_API_ERROR", message || `GitHub responded with ${res.status}.`, options);
 };
 
-const graphqlError = ({ type, message }: { type?: string; message: string }): WrapGitError => {
+const graphqlError = ({ type, message }: GraphQLError): WrapGitError => {
   if (type === "NOT_FOUND") return new WrapGitError("NOT_FOUND", message);
   if (type === "RATE_LIMITED" || type === "RATE_LIMIT") return new WrapGitError("RATE_LIMIT_EXCEEDED", message);
   if (type === "FORBIDDEN" || type === "INSUFFICIENT_SCOPES") return new WrapGitError("FORBIDDEN", message);
   if (type === "RESOURCE_LIMITS_EXCEEDED" || /resource limits/i.test(message))
     return new WrapGitError("QUERY_TOO_LARGE", message);
   return new WrapGitError("BAD_REQUEST", message);
+};
+
+/** Where an error left its hole: the path down to the first `null`. */
+const holeOf = (data: unknown, path: (string | number)[] = []): (string | number)[] | null => {
+  let value = data;
+  for (const [i, key] of path.entries()) {
+    value = (value as Record<string | number, unknown> | undefined)?.[key];
+    if (value === null) return path.slice(0, i + 1);
+  }
+  return null;
 };
 
 const isTransient = (error: WrapGitError): boolean =>
@@ -144,7 +172,7 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
     }
   };
 
-  const graphql = async (body: string): Promise<Record<string, unknown>> => {
+  const graphql = async (body: string, { several }: QueryOptions): Promise<Record<string, unknown>> => {
     const { res, body: json } = await reach(
       endpoint,
       { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": userAgent, Authorization: `bearer ${token}` }, body },
@@ -157,17 +185,26 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
     if (!res.ok) throw httpError(res, json?.message ?? "");
     // GitHub abandons slow queries with a 200 and an empty or cut-off body.
     if (!json) throw new WrapGitError("QUERY_TOO_LARGE", "GitHub gave up on the query before finishing it.", { httpStatus: 200 });
-    if (json.errors?.[0]) throw graphqlError(json.errors[0]);
-    if (!json.data) throw new WrapGitError("GITHUB_API_ERROR", "GitHub returned an empty response.", { httpStatus: res.status });
 
-    const limit = json.data.rateLimit as { cost: number; limit: number; remaining: number; resetAt: string } | undefined;
+    const limit = json.data?.rateLimit as { cost: number; limit: number; remaining: number; resetAt: string } | undefined;
     if (limit) {
       usage.cost += limit.cost;
       usage.limit = limit.limit;
       usage.remaining = limit.remaining;
       usage.resetAt = limit.resetAt;
     }
-    return json.data;
+
+    const withheld: Withheld[] = [];
+    for (const each of json.errors ?? []) {
+      const error = graphqlError(each);
+      const hole = holeOf(json.data, each.path);
+      const missing = several && hole?.length === 1 && error.code === "NOT_FOUND";
+      const item = hole?.at(-2) === "nodes" && (error.code === "NOT_FOUND" || error.code === "FORBIDDEN");
+      if (!missing && !item) throw error;
+      if (item) withheld.push({ code: error.code, message: error.message });
+    }
+    if (!json.data) throw new WrapGitError("GITHUB_API_ERROR", "GitHub returned an empty response.", { httpStatus: res.status });
+    return withheld.length ? { ...json.data, withheld } : json.data;
   };
 
   const plain = async <T>(url: string, { accept, limited }: GetOptions, read: (body: string) => T): Promise<T> => {
@@ -217,7 +254,7 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
 
   return {
     usage,
-    query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    query<T>(query: string, variables: Record<string, unknown> = {}, options: QueryOptions = {}): Promise<T & { withheld?: Withheld[] }> {
       if (!token)
         return Promise.reject(
           new WrapGitError(
@@ -226,7 +263,7 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
           )
         );
       const body = JSON.stringify({ query: query.replace(/\s+/g, " ").trim(), variables });
-      return shared(body, () => graphql(body)) as Promise<T>;
+      return shared(body, () => graphql(body, options)) as Promise<T & { withheld?: Withheld[] }>;
     },
     get: (url, options, read) => shared(`GET ${url}`, () => plain(url, options, read))
   };

@@ -1,5 +1,6 @@
 import { checkLogin, checkYear, noUser } from "../check.ts";
 import { WrapGitError } from "../error.ts";
+import type { CallOptions } from "../options.ts";
 import { rhythm } from "../stats/calendar.ts";
 import { publicLifetime } from "../stats/lifetime.ts";
 import { createTransport, type TransportOptions, type Usage } from "../transport.ts";
@@ -17,7 +18,7 @@ export interface PublicWrapGitOptions extends Omit<TransportOptions, "token" | "
   quiet?: boolean;
 }
 
-export interface PublicRepositoriesOptions {
+export interface PublicRepositoriesOptions extends CallOptions {
   /** Stop after this many repositories. */
   limit?: number;
   sort?: "stars" | "pushed" | "created";
@@ -27,16 +28,17 @@ export interface PublicRepositoriesOptions {
 export interface PublicWrapGit {
   readonly mode: "public";
   /** Identity and counts. */
-  profile(login: string): Promise<PublicProfile>;
+  profile(login: string, options?: CallOptions): Promise<PublicProfile>;
   /** One calendar year: daily counts and their total. */
-  year(login: string, year: number): Promise<PublicYear>;
+  year(login: string, year: number, options?: CallOptions): Promise<PublicYear>;
   /** Every year since the account was created, oldest first. */
-  timeline(login: string): Promise<PublicYear[]>;
-  totals(login: string, years: number[]): Promise<PublicYearTotals[]>;
-  totals(logins: string[], years: number[]): Promise<Record<string, PublicYearTotals[]>>;
-  recap(login: string, year?: number): Promise<PublicRecap>;
+  timeline(login: string, options?: CallOptions): Promise<PublicYear[]>;
+  /** With several accounts, one that does not exist is left out of the result and passed to `onSkipped`. */
+  totals(login: string, years: number[], options?: CallOptions): Promise<PublicYearTotals[]>;
+  totals(logins: string[], years: number[], options?: CallOptions): Promise<Record<string, PublicYearTotals[]>>;
+  recap(login: string, year?: number, options?: CallOptions): Promise<PublicRecap>;
   /** Every year joined into one record: totals, streaks across years, repositories and dated milestones. */
-  lifetime(login: string): Promise<PublicLifetime>;
+  lifetime(login: string, options?: CallOptions): Promise<PublicLifetime>;
   /** Public repositories the account owns. */
   repositories(login: string, options?: PublicRepositoriesOptions): Promise<Repository[]>;
   readonly usage: Readonly<Usage>;
@@ -152,15 +154,29 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
     }
   };
 
-  async function totals(login: string, years: number[]): Promise<PublicYearTotals[]>;
-  async function totals(logins: string[], years: number[]): Promise<Record<string, PublicYearTotals[]>>;
-  async function totals(login: string | string[], years: number[]) {
-    const logins = (Array.isArray(login) ? login : [login]).map(checkLogin);
+  async function totals(login: string, years: number[], options?: CallOptions): Promise<PublicYearTotals[]>;
+  async function totals(logins: string[], years: number[], options?: CallOptions): Promise<Record<string, PublicYearTotals[]>>;
+  async function totals(login: string | string[], years: number[], { onSkipped }: CallOptions = {}) {
+    const logins = [...new Set(Array.isArray(login) ? login : [login])].map(checkLogin);
     years.forEach(checkYear);
+    const load = (l: string) => Promise.all(years.map(async (y) => ({ year: y, total: (await loadYear(l, y)).total })));
+    if (!Array.isArray(login)) return load(login);
+
     const rows = await Promise.all(
-      logins.map((l) => Promise.all(years.map(async (y) => ({ year: y, total: (await loadYear(l, y)).total }))))
+      logins.map((l) =>
+        load(l).catch((error: unknown) => {
+          if (error instanceof WrapGitError && error.code === "NOT_FOUND") return error;
+          throw error;
+        })
+      )
     );
-    return Array.isArray(login) ? Object.fromEntries(logins.map((l, i) => [l, rows[i]!])) : rows[0]!;
+    const found: Record<string, PublicYearTotals[]> = {};
+    logins.forEach((l, i) => {
+      const own = rows[i]!;
+      if (own instanceof WrapGitError) onSkipped?.(own, l);
+      else found[l] = own;
+    });
+    return found;
   }
 
   const client: PublicWrapGit = {

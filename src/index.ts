@@ -2,6 +2,7 @@ export { createWrapGit, type RepositoriesOptions, type WrapGit, type WrapGitOpti
 export { createPublicWrapGit, type PublicRepositoriesOptions, type PublicWrapGit, type PublicWrapGitOptions } from "./public/client.ts";
 export { memoryCache, type CacheStore } from "./cache.ts";
 export { WrapGitError, type WrapGitErrorCode } from "./error.ts";
+export type { CallOptions } from "./options.ts";
 export type { TransportOptions, Usage } from "./transport.ts";
 export type {
   ActiveRepository,
