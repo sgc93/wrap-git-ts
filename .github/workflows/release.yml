@@ -1,0 +1,44 @@
+name: Release
+# Publishes when main carries a version npm does not have. npm trusts this file by name, so it needs no token.
+on:
+  push:
+    branches: [main]
+concurrency: release
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Read the version and its notes
+        id: version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          awk -v heading="## $version" '$0 == heading { found = 1; next } /^## / { found = 0 } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section for $version."
+            exit 1
+          fi
+          published=$(npm view "wrap-git@$version" version 2>/dev/null || true)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          if [ -n "$published" ]; then echo "$version is already on npm."; else echo "$version is new."; fi
+      - if: steps.version.outputs.published == ''
+        run: npm ci
+      # prepublishOnly runs the type check, the tests and the build.
+      - if: steps.version.outputs.published == ''
+        run: npm publish
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
