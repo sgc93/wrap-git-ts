@@ -78,3 +78,9 @@ test("rank rewards pull requests more than issues", () => {
   assert.ok(rank({ ...base, pullRequests: 50 }).percentile < rank({ ...base, issues: 50 }).percentile);
   assert.ok(rank({ ...base, commits: 500 }, 5).percentile > rank({ ...base, commits: 500 }).percentile);
 });
+
+test("an empty streak belongs to the caller", () => {
+  const streak = longestStreak([]);
+  streak.length = 9;
+  assert.equal(longestStreak([]).length, 0);
+});

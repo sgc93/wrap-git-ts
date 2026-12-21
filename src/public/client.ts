@@ -142,7 +142,9 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
 
   const loadYear = async (login: string, year: number, signal?: AbortSignal): Promise<PublicYear> => {
     try {
-      return await get(login, pageOf(login, year), "text/html", (html) => parseCalendar(html, year), signal);
+      const page = await get(login, pageOf(login, year), "text/html", (html) => parseCalendar(html, year), signal);
+      // The cache holds this object, so each caller gets a copy.
+      return { ...page, days: page.days.map((day) => ({ ...day })) };
     } catch (error) {
       const blocked = error instanceof WrapGitError && error.code === "NETWORK_ERROR" && !calendarUrl && typeof document !== "undefined";
       if (!blocked) throw error;

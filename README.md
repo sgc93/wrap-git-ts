@@ -78,6 +78,22 @@ const git = token ? createWrapGit({ token }) : createPublicWrapGit();
 
 `git.usage` reports requests, retries, cache hits, rate-limit points spent, and the hourly limit with what is left of it.
 
+### Cancelling and skipped results
+
+Every method takes `signal` and `onSkipped` as its last argument.
+
+```ts
+const totals = await git.totals(["gaearon", "no-such-account"], [2024, 2025], {
+  signal: AbortSignal.timeout(5_000),
+  onSkipped: (error, login) => console.warn(login, error.code)
+});
+
+Object.keys(totals); // ["gaearon"]
+```
+
+- **`signal`** ends the call with `ABORTED` and stops its request. If another call is waiting for the same request, it goes on for that one.
+- **`onSkipped`** hears about an account that does not exist, when you asked `totals` for several, and about a repository the token may not see. The rest of the answer is kept. A repository can be reported by more than one request in `recap` and `lifetime`.
+
 ### Lifetime
 
 ```ts
@@ -100,7 +116,7 @@ createWrapGit({
   includePrivate: false, // list private repositories the token can see
   timeout: 20_000,       // per attempt, in ms
   retries: 2,            // for network errors, 5xx and short rate limits
-  concurrency: 6,
+  concurrency: 6,        // requests at once; a short rate limit pauses them all
   cache: memoryCache(),  // any { get, set } store, or false
   cacheTtl: 300_000,
   endpoint,              // GitHub Enterprise
@@ -120,13 +136,13 @@ import { rhythm, longestStreak, lifetime, publicLifetime, languageShares, rank }
 
 Every failure is a `WrapGitError` with a `code`, and `httpStatus` and `retryAfter` when GitHub provides them.
 
-`UNAUTHORIZED` · `FORBIDDEN` · `NOT_FOUND` · `RATE_LIMIT_EXCEEDED` · `QUERY_TOO_LARGE` · `BAD_REQUEST` · `GITHUB_API_ERROR` · `NETWORK_ERROR` · `TIMEOUT` · `PUBLIC_DATA_CHANGED`
+`UNAUTHORIZED` · `FORBIDDEN` · `NOT_FOUND` · `RATE_LIMIT_EXCEEDED` · `QUERY_TOO_LARGE` · `BAD_REQUEST` · `GITHUB_API_ERROR` · `NETWORK_ERROR` · `TIMEOUT` · `ABORTED` · `PUBLIC_DATA_CHANGED`
 
 ## Reading the numbers
 
 - **`total` includes private work** when the account chooses to show it. `restricted` says how much of it GitHub counts without describing. Commits, pull requests, issues and reviews cover only the rest.
 - **Languages are weighted by commits.** They show where the year's work went, not which repository is largest. GitHub lists at most 100 repositories a year.
-- **`profile.stars`** covers the 100 most-starred public repositories.
+- **`profile.stars`** covers the 100 most-starred public repositories, without any GitHub withholds.
 - **`rank` is a heuristic** with fixed weights, not a measured position among GitHub users.
 - **Private repository names** are left out unless `includePrivate` is set. Their work still counts towards totals and languages.
 - **Public calendars are the profile page's**, which can differ a little from the API's. Of five account-years compared in December 2026, two matched exactly and three were within 1%, with single contributions falling on a neighbouring day.
