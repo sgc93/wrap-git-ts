@@ -1,5 +1,6 @@
 export interface CacheStore {
-  get(key: string): unknown | Promise<unknown>;
+  /** May return a promise. */
+  get(key: string): unknown;
   set(key: string, value: unknown, ttlMs: number): void | Promise<void>;
 }
 

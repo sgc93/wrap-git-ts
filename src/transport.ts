@@ -78,7 +78,10 @@ const aborted = (signal: AbortSignal) => new WrapGitError("ABORTED", "The call w
 /** Settles when `start` calls back, or fails when the signal aborts, after which `start`'s result is undone. */
 const until = (signal: AbortSignal, start: (done: () => void) => () => void): Promise<void> =>
   new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(aborted(signal));
+    if (signal.aborted) {
+      reject(aborted(signal));
+      return;
+    }
     const stop = () => {
       undo();
       reject(aborted(signal));
@@ -217,10 +220,12 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
       const res = await request(url, { ...init, signal: attempt.signal });
       return { res, body: await read(res) };
     } catch (cause) {
+      /* eslint-disable @typescript-eslint/no-unnecessary-condition -- both can change while the request runs */
       if (signal.aborted) throw aborted(signal);
       throw timedOut
         ? new WrapGitError("TIMEOUT", `GitHub did not answer within ${timeout} ms.`, { cause })
         : new WrapGitError("NETWORK_ERROR", "Could not reach GitHub.", { cause });
+      /* eslint-enable @typescript-eslint/no-unnecessary-condition */
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);

@@ -138,6 +138,14 @@ Every failure is a `WrapGitError` with a `code`, and `httpStatus` and `retryAfte
 
 `UNAUTHORIZED` · `FORBIDDEN` · `NOT_FOUND` · `RATE_LIMIT_EXCEEDED` · `QUERY_TOO_LARGE` · `BAD_REQUEST` · `GITHUB_API_ERROR` · `NETWORK_ERROR` · `TIMEOUT` · `ABORTED` · `PUBLIC_DATA_CHANGED`
 
+## Examples
+
+[`examples`](https://github.com/sgc93/wrap-git-ts/tree/main/examples) holds four short programs: a lifetime without a token, a year in review, several accounts side by side, and a calendar drawn as SVG. After `npm install` and `npm run build`, on Node 22.18 or later:
+
+```bash
+node examples/lifetime.ts torvalds
+```
+
 ## Reading the numbers
 
 - **`total` includes private work** when the account chooses to show it. `restricted` says how much of it GitHub counts without describing. Commits, pull requests, issues and reviews cover only the rest.

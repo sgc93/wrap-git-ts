@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWrapGit } from "../src/client.ts";
 import type { WrapGitError } from "../src/error.ts";
-import { fakeFetch, profileNode, totalsNode, yearNode, type Call } from "./helpers.ts";
+import { fakeFetch, profileNode, repositoryNode, totalsNode, yearNode, type Call } from "./helpers.ts";
 
 const tooLarge = { body: { errors: [{ message: "Resource limits for this query exceeded." }] } };
 
@@ -83,4 +83,38 @@ test("bad input is rejected before any request", async () => {
   await assert.rejects(git.year("a", 1999), bad);
   await assert.rejects(git.recap("a", 2999), bad);
   assert.equal(calls.length, 0);
+});
+
+test("pinned leaves out private repositories unless asked, and any GitHub withholds", async () => {
+  const nodes = [repositoryNode("open", 5), { ...repositoryNode("secret", 0), isPrivate: true }, null];
+  const { fetch } = fakeFetch(() => ({ body: { data: { user: { pinnedItems: { nodes } } } } }));
+  assert.deepEqual((await createWrapGit({ token: "t", fetch }).pinned("a")).map((r) => r.fullName), ["a/open"]);
+  assert.deepEqual((await createWrapGit({ token: "t", fetch, includePrivate: true }).pinned("a")).map((r) => r.fullName), ["a/open", "a/secret"]);
+});
+
+test("viewer says what the token can see", async () => {
+  const count = (totalCount: number) => ({ totalCount });
+  const { fetch } = fakeFetch(() => ({
+    body: { data: { viewer: { login: "me", organizations: count(0), privateRepositories: count(3), repositoriesContributedTo: count(4), pullRequests: count(5), issues: count(6) } } }
+  }));
+  assert.deepEqual(await createWrapGit({ token: "t", fetch }).viewer(), {
+    login: "me",
+    organizations: 0,
+    privateRepositories: 3,
+    contributedTo: 4,
+    pullRequests: 5,
+    issues: 6,
+    sees: { privateRepositories: true, organizations: false }
+  });
+});
+
+test("the top pull request keeps a private repository's name out", async () => {
+  const count = (totalCount: number) => ({ totalCount });
+  const top = (isPrivate: boolean) => {
+    const pullRequest = { title: "Faster", url: "u", merged: true, comments: count(2), reactions: count(9), repository: { nameWithOwner: "a/x", isPrivate } };
+    return fakeFetch(() => ({ body: { data: { user: { year: { ...yearNode(), popularPullRequestContribution: { pullRequest } } } } } })).fetch;
+  };
+  const open = await createWrapGit({ token: "t", fetch: top(false) }).year("a", 2024);
+  assert.deepEqual(open.topPullRequest, { title: "Faster", url: "u", repository: "a/x", merged: true, comments: 2, reactions: 9 });
+  assert.equal((await createWrapGit({ token: "t", fetch: top(true) }).year("a", 2024)).topPullRequest, null);
 });

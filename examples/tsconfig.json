@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "paths": { "wrap-git": ["../src/index.ts"], "wrap-git/stats": ["../src/stats/index.ts"] }
+  },
+  "include": ["."]
+}
