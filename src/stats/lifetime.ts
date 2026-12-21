@@ -1,21 +1,26 @@
-import type { Day, Lifetime, LifetimeYear, Milestone, Profile, Repository, Year } from "../types.ts";
+import type { Day, Lifetime, Milestone, Profile, PublicLifetime, PublicLifetimeYear, PublicYear, Repository, Year } from "../types.ts";
 import { isoDay, rhythm } from "./calendar.ts";
 
 const DAY_MS = 86_400_000;
 const MARKS = [100, 1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000];
 const LISTED = 6;
 
-export interface LifetimeSource {
+export interface PublicLifetimeSource {
   profile: Pick<Profile, "createdAt">;
-  /** As `timeline` returns them. Years with nothing on record may be left out. */
-  years: Year[];
+  /** Years with nothing on record may be left out. */
+  years: PublicYear[];
   repositories: Repository[];
+}
+
+export interface LifetimeSource extends PublicLifetimeSource {
+  /** As `timeline` returns them. */
+  years: Year[];
 }
 
 const yearOf = (date: string): number => new Date(date).getUTCFullYear();
 
-/** Join an account's years into one record. */
-export const lifetime = ({ profile, years, repositories }: LifetimeSource): Lifetime => {
+/** Join an account's years into one record, from daily counts and repositories alone. */
+export const publicLifetime = ({ profile, years, repositories }: PublicLifetimeSource): PublicLifetime => {
   const byYear = new Map(years.map((y) => [y.year, y]));
   const firstYear = Math.min(yearOf(profile.createdAt), ...byYear.keys());
   const lastYear = Math.max(firstYear, ...byYear.keys());
@@ -45,7 +50,7 @@ export const lifetime = ({ profile, years, repositories }: LifetimeSource): Life
   const byStars = [...owned].sort((a, b) => b.stars - a.stars);
 
   let cumulative = 0;
-  const rows: LifetimeYear[] = [];
+  const rows: PublicLifetimeYear[] = [];
   for (let year = firstYear; year <= lastYear; year++) {
     const data = byYear.get(year);
     const weekdays = new Array<number>(7).fill(0);
@@ -54,20 +59,58 @@ export const lifetime = ({ profile, years, repositories }: LifetimeSource): Life
     rows.push({
       year,
       total: data?.total ?? 0,
-      restricted: data?.restricted ?? 0,
-      commits: data?.commits ?? 0,
-      pullRequests: data?.pullRequests ?? 0,
-      issues: data?.issues ?? 0,
-      reviews: data?.reviews ?? 0,
       days: data?.days.length ?? 0,
       activeDays: data?.days.filter((d) => d.count > 0).length ?? 0,
       cumulative,
       created: owned.filter((r) => yearOf(r.createdAt) === year).length,
-      weekdays,
-      languages: data?.languages ?? []
+      weekdays
     });
   }
-  const sum = (pick: (row: LifetimeYear) => number) => rows.reduce((all, row) => all + pick(row), 0);
+
+  const milestones: Milestone[] = [{ kind: "joined", date: profile.createdAt.slice(0, 10) }];
+  if (firstDay) milestones.push({ kind: "firstContribution", date: firstDay, count: counts.get(firstDay)! });
+  let running = 0;
+  let next = 0;
+  days.forEach((day, i) => {
+    running += day.count;
+    for (; next < MARKS.length && running >= MARKS[next]!; next++)
+      milestones.push({ kind: "contributions", date: day.date, count: MARKS[next]!, after: i });
+  });
+  const oldest = [...owned].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+  if (oldest) milestones.push({ kind: "firstRepository", date: oldest.createdAt.slice(0, 10), repository: oldest.fullName });
+  const starred = byStars[0];
+  if (starred && starred.stars > 0 && starred !== oldest)
+    milestones.push({ kind: "topRepository", date: starred.createdAt.slice(0, 10), repository: starred.fullName, stars: starred.stars });
+  const { longestStreak, busiestDay } = read;
+  if (longestStreak.length > 1)
+    milestones.push({ kind: "longestStreak", date: longestStreak.start!, length: longestStreak.length, end: longestStreak.end! });
+  if (busiestDay) milestones.push({ kind: "busiestDay", date: busiestDay.date, count: busiestDay.count });
+
+  return {
+    joined: profile.createdAt.slice(0, 10),
+    firstDay,
+    lastDay,
+    total: cumulative,
+    days,
+    rhythm: read,
+    busiestMonth: top ? { year: Number(top[0].slice(0, 4)), month: Number(top[0].slice(5)) - 1, count: top[1] } : null,
+    quartiles: [quartile(0.25), quartile(0.5), quartile(0.75)],
+    years: rows,
+    repositories: {
+      owned: owned.length,
+      forks: repositories.length - owned.length,
+      stars: owned.reduce((stars, r) => stars + r.stars, 0),
+      mostStarred: byStars.filter((r) => r.stars > 0).slice(0, LISTED)
+    },
+    milestones: milestones.sort((a, b) => a.date.localeCompare(b.date))
+  };
+};
+
+/** Join an account's years into one record. */
+export const lifetime = ({ profile, years, repositories }: LifetimeSource): Lifetime => {
+  const record = publicLifetime({ profile, years, repositories });
+  const byYear = new Map(years.map((y) => [y.year, y]));
+  const sum = (pick: (year: Year) => number) => years.reduce((all, year) => all + pick(year), 0);
 
   const weights = new Map<string, { color: string; weight: number; years: number; firstYear: number }>();
   let weighed = 0;
@@ -94,50 +137,28 @@ export const lifetime = ({ profile, years, repositories }: LifetimeSource): Life
       committed.set(repo.fullName, entry);
     }
 
-  const milestones: Milestone[] = [{ kind: "joined", date: profile.createdAt.slice(0, 10) }];
-  if (firstDay) milestones.push({ kind: "firstContribution", date: firstDay, count: counts.get(firstDay)! });
-  let running = 0;
-  let next = 0;
-  days.forEach((day, i) => {
-    running += day.count;
-    for (; next < MARKS.length && running >= MARKS[next]!; next++)
-      milestones.push({ kind: "contributions", date: day.date, count: MARKS[next]!, after: i });
-  });
-  const oldest = [...owned].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
-  if (oldest) milestones.push({ kind: "firstRepository", date: oldest.createdAt.slice(0, 10), repository: oldest.fullName });
-  const starred = byStars[0];
-  if (starred && starred.stars > 0 && starred !== oldest)
-    milestones.push({ kind: "topRepository", date: starred.createdAt.slice(0, 10), repository: starred.fullName, stars: starred.stars });
-  const { longestStreak, busiestDay } = read;
-  if (longestStreak.length > 1)
-    milestones.push({ kind: "longestStreak", date: longestStreak.start!, length: longestStreak.length, end: longestStreak.end! });
-  if (busiestDay) milestones.push({ kind: "busiestDay", date: busiestDay.date, count: busiestDay.count });
-
   return {
-    joined: profile.createdAt.slice(0, 10),
-    firstDay,
-    lastDay,
-    total: sum((r) => r.total),
-    restricted: sum((r) => r.restricted),
-    commits: sum((r) => r.commits),
-    pullRequests: sum((r) => r.pullRequests),
-    issues: sum((r) => r.issues),
-    reviews: sum((r) => r.reviews),
-    days,
-    rhythm: read,
-    busiestMonth: top ? { year: Number(top[0].slice(0, 4)), month: Number(top[0].slice(5)) - 1, count: top[1] } : null,
-    quartiles: [quartile(0.25), quartile(0.5), quartile(0.75)],
-    years: rows,
+    ...record,
+    restricted: sum((y) => y.restricted),
+    commits: sum((y) => y.commits),
+    pullRequests: sum((y) => y.pullRequests),
+    issues: sum((y) => y.issues),
+    reviews: sum((y) => y.reviews),
+    years: record.years.map((row) => {
+      const data = byYear.get(row.year);
+      return {
+        ...row,
+        restricted: data?.restricted ?? 0,
+        commits: data?.commits ?? 0,
+        pullRequests: data?.pullRequests ?? 0,
+        issues: data?.issues ?? 0,
+        reviews: data?.reviews ?? 0,
+        languages: data?.languages ?? []
+      };
+    }),
     languages: [...weights]
       .map(([name, v]) => ({ name, color: v.color, share: Math.round((v.weight / weighed) * 1000) / 10, years: v.years, firstYear: v.firstYear }))
       .sort((a, b) => b.share - a.share),
-    repositories: {
-      owned: owned.length,
-      forks: repositories.length - owned.length,
-      stars: owned.reduce((stars, r) => stars + r.stars, 0),
-      mostStarred: byStars.filter((r) => r.stars > 0).slice(0, LISTED),
-      mostCommitted: [...committed.values()].sort((a, b) => b.commits - a.commits).slice(0, LISTED)
-    },
-    milestones: milestones.sort((a, b) => a.date.localeCompare(b.date))
+    repositories: { ...record.repositories, mostCommitted: [...committed.values()].sort((a, b) => b.commits - a.commits).slice(0, LISTED) }
   };
 };

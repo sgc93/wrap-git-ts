@@ -24,12 +24,22 @@ export interface Usage {
   cacheHits: number;
   /** Rate-limit points spent by this client. */
   cost: number;
+  /** Points allowed per hour: 5,000 with a token, 60 per address without one. */
+  limit: number | null;
   remaining: number | null;
   resetAt: string | null;
 }
 
+export interface GetOptions {
+  accept: string;
+  /** Said in place of the usual message when GitHub limits the request. */
+  limited?: string;
+}
+
 export interface Transport {
   query<T>(query: string, variables?: Record<string, unknown>): Promise<T>;
+  /** A GET with no token, through the same cache, retries and limits. What `read` returns is what is cached. */
+  get<T>(url: string, options: GetOptions, read: (body: string) => T): Promise<T>;
   readonly usage: Readonly<Usage>;
 }
 
@@ -61,6 +71,14 @@ const limiter = (max: number) => {
   };
 };
 
+const messageOf = (body: string): string => {
+  try {
+    return (JSON.parse(body) as { message?: string }).message ?? "";
+  } catch {
+    return "";
+  }
+};
+
 const retryAfterOf = (res: Response): number | undefined => {
   const after = Number(res.headers.get("retry-after"));
   if (after > 0) return after;
@@ -70,14 +88,14 @@ const retryAfterOf = (res: Response): number | undefined => {
   return undefined;
 };
 
-const httpError = (res: Response, message: string): WrapGitError => {
+const httpError = (res: Response, message: string, limited = "GitHub rate limit exceeded."): WrapGitError => {
   const retryAfter = retryAfterOf(res);
   const options = { httpStatus: res.status, retryAfter };
   if (res.status === 401)
     return new WrapGitError("UNAUTHORIZED", "GitHub rejected the token. It may be invalid, expired or revoked.", options);
   if (res.status === 429 || (res.status === 403 && (retryAfter || /rate limit/i.test(message))))
-    return new WrapGitError("RATE_LIMIT_EXCEEDED", "GitHub rate limit exceeded.", options);
-  if (res.status === 403) return new WrapGitError("FORBIDDEN", message || "The token cannot access this resource.", options);
+    return new WrapGitError("RATE_LIMIT_EXCEEDED", limited, options);
+  if (res.status === 403) return new WrapGitError("FORBIDDEN", message || "GitHub refused access to this resource.", options);
   if (res.status === 404) return new WrapGitError("NOT_FOUND", message || "Not found.", options);
   return new WrapGitError("GITHUB_API_ERROR", message || `GitHub responded with ${res.status}.`, options);
 };
@@ -111,48 +129,66 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
   const request = options.fetch ?? fetch;
   const limited = limiter(concurrency);
   const inflight = new Map<string, Promise<unknown>>();
-  const usage: Usage = { requests: 0, retries: 0, cacheHits: 0, cost: 0, remaining: null, resetAt: null };
+  const usage: Usage = { requests: 0, retries: 0, cacheHits: 0, cost: 0, limit: null, remaining: null, resetAt: null };
 
-  const attempt = async (body: string): Promise<Record<string, unknown>> => {
+  const reach = async <T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>): Promise<{ res: Response; body: T }> => {
     usage.requests++;
-    let res: Response;
-    let json: GraphQLBody | null;
     try {
-      res = await request(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": userAgent, Authorization: `bearer ${token}` },
-        body,
-        signal: AbortSignal.timeout(timeout)
-      });
-      json = (await res.json().catch((cause: unknown) => {
-        if (cause instanceof SyntaxError) return null;
-        throw cause;
-      })) as GraphQLBody | null;
+      const res = await request(url, { ...init, signal: AbortSignal.timeout(timeout) });
+      return { res, body: await read(res) };
     } catch (cause) {
       const timedOut = cause instanceof Error && cause.name === "TimeoutError";
       throw timedOut
         ? new WrapGitError("TIMEOUT", `GitHub did not answer within ${timeout} ms.`, { cause })
         : new WrapGitError("NETWORK_ERROR", "Could not reach GitHub.", { cause });
     }
+  };
+
+  const graphql = async (body: string): Promise<Record<string, unknown>> => {
+    const { res, body: json } = await reach(
+      endpoint,
+      { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": userAgent, Authorization: `bearer ${token}` }, body },
+      (res) =>
+        res.json().catch((cause: unknown) => {
+          if (cause instanceof SyntaxError) return null;
+          throw cause;
+        }) as Promise<GraphQLBody | null>
+    );
     if (!res.ok) throw httpError(res, json?.message ?? "");
     // GitHub abandons slow queries with a 200 and an empty or cut-off body.
     if (!json) throw new WrapGitError("QUERY_TOO_LARGE", "GitHub gave up on the query before finishing it.", { httpStatus: 200 });
     if (json.errors?.[0]) throw graphqlError(json.errors[0]);
     if (!json.data) throw new WrapGitError("GITHUB_API_ERROR", "GitHub returned an empty response.", { httpStatus: res.status });
 
-    const limit = json.data.rateLimit as { cost: number; remaining: number; resetAt: string } | undefined;
+    const limit = json.data.rateLimit as { cost: number; limit: number; remaining: number; resetAt: string } | undefined;
     if (limit) {
       usage.cost += limit.cost;
+      usage.limit = limit.limit;
       usage.remaining = limit.remaining;
       usage.resetAt = limit.resetAt;
     }
     return json.data;
   };
 
-  const send = async (body: string): Promise<Record<string, unknown>> => {
+  const plain = async <T>(url: string, { accept, limited }: GetOptions, read: (body: string) => T): Promise<T> => {
+    const { res, body } = await reach(url, { headers: { Accept: accept, "User-Agent": userAgent } }, (res) => res.text());
+    // Only the REST API counts against the hourly limit; github.com pages send no such headers.
+    const remaining = res.headers.get("x-ratelimit-remaining");
+    if (remaining !== null) {
+      usage.cost++;
+      usage.limit = Number(res.headers.get("x-ratelimit-limit")) || usage.limit;
+      usage.remaining = Number(remaining);
+      const reset = Number(res.headers.get("x-ratelimit-reset"));
+      if (reset > 0) usage.resetAt = new Date(reset * 1000).toISOString();
+    }
+    if (!res.ok) throw httpError(res, messageOf(body), limited);
+    return read(body);
+  };
+
+  const send = async <T>(attempt: () => Promise<T>): Promise<T> => {
     for (let tries = 0; ; tries++) {
       try {
-        return await attempt(body);
+        return await attempt();
       } catch (error) {
         if (!(error instanceof WrapGitError) || tries >= retries || !isTransient(error)) throw error;
         usage.retries++;
@@ -161,28 +197,37 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
     }
   };
 
+  const shared = <T>(key: string, attempt: () => Promise<T>): Promise<T> => {
+    const pending = inflight.get(key);
+    if (pending) return pending as Promise<T>;
+
+    const run = (async () => {
+      const cached = await cache?.get(key);
+      if (cached !== undefined && cached !== null) {
+        usage.cacheHits++;
+        return cached as T;
+      }
+      const data = await limited(() => send(attempt));
+      await cache?.set(key, data, cacheTtl);
+      return data;
+    })().finally(() => inflight.delete(key));
+    inflight.set(key, run);
+    return run;
+  };
+
   return {
     usage,
-    async query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
       if (!token)
-        throw new WrapGitError("UNAUTHORIZED", "A GitHub token is required: the GraphQL API has no anonymous access.");
+        return Promise.reject(
+          new WrapGitError(
+            "UNAUTHORIZED",
+            "A GitHub token is required: the GraphQL API has no anonymous access. createPublicWrapGit() reads public data without one."
+          )
+        );
       const body = JSON.stringify({ query: query.replace(/\s+/g, " ").trim(), variables });
-
-      const pending = inflight.get(body);
-      if (pending) return pending as Promise<T>;
-
-      const run = (async () => {
-        const cached = await cache?.get(body);
-        if (cached !== undefined && cached !== null) {
-          usage.cacheHits++;
-          return cached;
-        }
-        const data = await limited(() => send(body));
-        await cache?.set(body, data, cacheTtl);
-        return data;
-      })().finally(() => inflight.delete(body));
-      inflight.set(body, run);
-      return run as Promise<T>;
-    }
+      return shared(body, () => graphql(body)) as Promise<T>;
+    },
+    get: (url, options, read) => shared(`GET ${url}`, () => plain(url, options, read))
   };
 };

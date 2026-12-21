@@ -211,3 +211,36 @@ export interface Lifetime {
   /** In date order. */
   milestones: Milestone[];
 }
+
+/** What GitHub shows of an account without a token. */
+export interface PublicProfile
+  extends Pick<
+    Profile,
+    "login" | "name" | "bio" | "avatarUrl" | "url" | "company" | "location" | "websiteUrl" | "createdAt" | "followers" | "following" | "repositories"
+  > {
+  /** Every year since the account was created, oldest first. Unlike `Profile.years`, a year here can be empty. */
+  years: number[];
+}
+
+/** A year as the public contribution calendar shows it: counts, with nothing about what they were. */
+export type PublicYear = Pick<Year, "year" | "total" | "days">;
+
+export type PublicYearTotals = Pick<YearTotals, "year" | "total">;
+
+export interface PublicRecap {
+  profile: PublicProfile;
+  year: PublicYear;
+  rhythm: Rhythm;
+  previous: PublicYearTotals;
+  /** Percentage change in total contributions, or `null` when the year before was empty. */
+  growth: number | null;
+}
+
+export type PublicLifetimeYear = Omit<LifetimeYear, "restricted" | "commits" | "pullRequests" | "issues" | "reviews" | "languages">;
+
+/** `Lifetime` without the parts that need a token: the split by kind, languages and the most committed repositories. */
+export interface PublicLifetime
+  extends Omit<Lifetime, "restricted" | "commits" | "pullRequests" | "issues" | "reviews" | "years" | "languages" | "repositories"> {
+  years: PublicLifetimeYear[];
+  repositories: Omit<Lifetime["repositories"], "mostCommitted">;
+}

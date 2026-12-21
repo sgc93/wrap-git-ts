@@ -7,7 +7,9 @@ export type WrapGitErrorCode =
   | "BAD_REQUEST"
   | "GITHUB_API_ERROR"
   | "NETWORK_ERROR"
-  | "TIMEOUT";
+  | "TIMEOUT"
+  /** Public mode only: a page GitHub serves without a token no longer reads as expected. */
+  | "PUBLIC_DATA_CHANGED";
 
 export interface WrapGitErrorOptions {
   httpStatus?: number;

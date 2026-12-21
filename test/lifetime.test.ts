@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWrapGit } from "../src/client.ts";
-import { lifetime } from "../src/stats/index.ts";
+import { lifetime, publicLifetime } from "../src/stats/index.ts";
 import type { Repository, Year } from "../src/types.ts";
 import { fakeFetch, profileNode, yearNode } from "./helpers.ts";
 
@@ -122,4 +122,18 @@ test("client lifetime reads the profile once, each year and the repositories", a
   assert.equal(life.total, 20);
   assert.deepEqual(life.years.map((y) => y.year), [2020, 2021, 2022, 2023, 2024]);
   assert.equal(calls.length, 4);
+});
+
+test("publicLifetime is the same record without the parts that need a token", () => {
+  const source = {
+    profile,
+    years: [year(2020, { "2020-12-30": 2, "2020-12-31": 1 }), year(2021, { "2021-01-01": 4, "2021-03-01": 60 })],
+    repositories: [repo("a/first", "2020-04-01T00:00:00Z", 3), repo("a/copy", "2021-01-01T00:00:00Z", 9, true)]
+  };
+  const full = lifetime(source);
+  const open = publicLifetime({ ...source, years: source.years.map(({ year, total, days }) => ({ year, total, days })) });
+  assert.deepEqual([open.total, open.days, open.rhythm, open.milestones, open.quartiles], [full.total, full.days, full.rhythm, full.milestones, full.quartiles]);
+  assert.deepEqual(open.years.map((y) => y.cumulative), full.years.map((y) => y.cumulative));
+  assert.deepEqual(open.repositories.mostStarred, full.repositories.mostStarred);
+  assert.equal("commits" in open || "languages" in open || "commits" in open.years[0]!, false);
 });
