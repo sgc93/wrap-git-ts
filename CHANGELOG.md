@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.3.1
+
+### Fixed
+
+- TypeScript projects with `moduleResolution` set to `node` could not find the types of `wrap-git/stats`.
+
 ## 4.3.0
 
 ### Added
