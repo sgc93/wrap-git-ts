@@ -139,3 +139,15 @@ test("without a token the token client says where public data is", async () => {
   assert.equal(git.mode, "token");
   await assert.rejects(git.profile("a"), (error: WrapGitError) => error.code === "UNAUTHORIZED" && /createPublicWrapGit\(\)/.test(error.message));
 });
+
+test("an API answer that is not JSON is GitHub's failure, not a crash", async () => {
+  const { fetch } = fakeGet(() => ({ body: "<html>Unicorn!</html>" }));
+  await assert.rejects(createPublicWrapGit({ fetch, quiet: true, retries: 0 }).profile("a"), { code: "GITHUB_API_ERROR" });
+});
+
+test("a browser is told how to reach the calendar", async (t) => {
+  Object.assign(globalThis, { document: {} });
+  t.after(() => Reflect.deleteProperty(globalThis, "document"));
+  const { fetch } = fakeGet(() => new TypeError("Failed to fetch"));
+  await assert.rejects(createPublicWrapGit({ fetch, quiet: true, retries: 0 }).year("a", 2024), { code: "NETWORK_ERROR", message: /calendarUrl/ });
+});
