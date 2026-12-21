@@ -34,9 +34,11 @@ export interface GetOptions {
   accept: string;
   /** Said in place of the usual message when GitHub limits the request. */
   limited?: string;
+  signal?: AbortSignal;
 }
 
 export interface QueryOptions {
+  signal?: AbortSignal;
   /** Accept a missing account as `null` when others were asked for in the same query. */
   several?: boolean;
 }
@@ -71,23 +73,57 @@ const MAX_WAIT_SECONDS = 10;
 // 499 is undocumented: GitHub sends it when it drops a slow query under load.
 const TRANSIENT = new Set([499, 500, 502, 503, 504]);
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const aborted = (signal: AbortSignal) => new WrapGitError("ABORTED", "The call was cancelled.", { cause: signal.reason });
+
+/** Settles when `start` calls back, or fails when the signal aborts, after which `start`'s result is undone. */
+const until = (signal: AbortSignal, start: (done: () => void) => () => void): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(aborted(signal));
+    const stop = () => {
+      undo();
+      reject(aborted(signal));
+    };
+    const undo = start(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    });
+    signal.addEventListener("abort", stop, { once: true });
+  });
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  until(signal, (done) => {
+    const timer = setTimeout(done, ms);
+    return () => clearTimeout(timer);
+  });
 
 const limiter = (max: number) => {
   let running = 0;
-  const waiting: (() => void)[] = [];
-  return async <T>(task: () => Promise<T>): Promise<T> => {
-    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve));
-    else running++;
+  const waiting = new Set<() => void>();
+  return async <T>(task: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+    if (running < max) running++;
+    else
+      await until(signal, (done) => {
+        waiting.add(done);
+        return () => waiting.delete(done);
+      });
     try {
       return await task();
     } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else running--;
+      const [next] = waiting;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else running--;
     }
   };
 };
+
+/** A request in progress and the calls waiting for it. */
+interface Run {
+  answer: Promise<unknown>;
+  controller: AbortController;
+  callers: number;
+}
 
 const messageOf = (body: string): string => {
   try {
@@ -156,23 +192,42 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
   const cache = options.cache === false ? null : (options.cache ?? memoryCache());
   const request = options.fetch ?? fetch;
   const limited = limiter(concurrency);
-  const inflight = new Map<string, Promise<unknown>>();
+  const inflight = new Map<string, Run>();
+  let pausedUntil = 0;
   const usage: Usage = { requests: 0, retries: 0, cacheHits: 0, cost: 0, limit: null, remaining: null, resetAt: null };
 
-  const reach = async <T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>): Promise<{ res: Response; body: T }> => {
+  const reach = async <T>(
+    url: string,
+    init: RequestInit,
+    read: (res: Response) => Promise<T>,
+    signal: AbortSignal
+  ): Promise<{ res: Response; body: T }> => {
+    if (signal.aborted) throw aborted(signal);
     usage.requests++;
+    // AbortSignal.any would join the two, but Node 18 does not have it.
+    const attempt = new AbortController();
+    const stop = () => attempt.abort(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      attempt.abort();
+    }, timeout);
     try {
-      const res = await request(url, { ...init, signal: AbortSignal.timeout(timeout) });
+      const res = await request(url, { ...init, signal: attempt.signal });
       return { res, body: await read(res) };
     } catch (cause) {
-      const timedOut = cause instanceof Error && cause.name === "TimeoutError";
+      if (signal.aborted) throw aborted(signal);
       throw timedOut
         ? new WrapGitError("TIMEOUT", `GitHub did not answer within ${timeout} ms.`, { cause })
         : new WrapGitError("NETWORK_ERROR", "Could not reach GitHub.", { cause });
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
     }
   };
 
-  const graphql = async (body: string, { several }: QueryOptions): Promise<Record<string, unknown>> => {
+  const graphql = async (body: string, { several }: QueryOptions, signal: AbortSignal): Promise<Record<string, unknown>> => {
     const { res, body: json } = await reach(
       endpoint,
       { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": userAgent, Authorization: `bearer ${token}` }, body },
@@ -180,7 +235,8 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
         res.json().catch((cause: unknown) => {
           if (cause instanceof SyntaxError) return null;
           throw cause;
-        }) as Promise<GraphQLBody | null>
+        }) as Promise<GraphQLBody | null>,
+      signal
     );
     if (!res.ok) throw httpError(res, json?.message ?? "");
     // GitHub abandons slow queries with a 200 and an empty or cut-off body.
@@ -207,8 +263,8 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
     return withheld.length ? { ...json.data, withheld } : json.data;
   };
 
-  const plain = async <T>(url: string, { accept, limited }: GetOptions, read: (body: string) => T): Promise<T> => {
-    const { res, body } = await reach(url, { headers: { Accept: accept, "User-Agent": userAgent } }, (res) => res.text());
+  const plain = async <T>(url: string, { accept, limited }: GetOptions, read: (body: string) => T, signal: AbortSignal): Promise<T> => {
+    const { res, body } = await reach(url, { headers: { Accept: accept, "User-Agent": userAgent } }, (res) => res.text(), signal);
     // Only the REST API counts against the hourly limit; github.com pages send no such headers.
     const remaining = res.headers.get("x-ratelimit-remaining");
     if (remaining !== null) {
@@ -222,34 +278,73 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
     return read(body);
   };
 
-  const send = async <T>(attempt: () => Promise<T>): Promise<T> => {
+  /** Takes a slot once no rate limit is being waited out. A short one pauses every request, not only the one it hit. */
+  const inTurn = async <T>(attempt: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+    for (;;) {
+      if (pausedUntil > Date.now()) await sleep(pausedUntil - Date.now(), signal);
+      const answer = await limited(async () => {
+        if (pausedUntil > Date.now()) return null;
+        try {
+          return { value: await attempt() };
+        } catch (error) {
+          // Set before the slot is freed, or the next request in line would slip through.
+          if (retries > 0 && error instanceof WrapGitError && error.code === "RATE_LIMIT_EXCEEDED" && isTransient(error))
+            pausedUntil = Math.max(pausedUntil, Date.now() + error.retryAfter! * 1000);
+          throw error;
+        }
+      }, signal);
+      if (answer) return answer.value;
+    }
+  };
+
+  const send = async <T>(attempt: () => Promise<T>, signal: AbortSignal): Promise<T> => {
     for (let tries = 0; ; tries++) {
       try {
-        return await attempt();
+        return await inTurn(attempt, signal);
       } catch (error) {
         if (!(error instanceof WrapGitError) || tries >= retries || !isTransient(error)) throw error;
         usage.retries++;
-        await sleep(error.retryAfter ? error.retryAfter * 1000 : 250 * 2 ** tries * (1 + Math.random()));
+        if (error.code !== "RATE_LIMIT_EXCEEDED")
+          await sleep(error.retryAfter ? error.retryAfter * 1000 : 250 * 2 ** tries * (1 + Math.random()), signal);
       }
     }
   };
 
-  const shared = <T>(key: string, attempt: () => Promise<T>): Promise<T> => {
-    const pending = inflight.get(key);
-    if (pending) return pending as Promise<T>;
+  /** One caller's share of a run. The last one to leave stops it. */
+  const join = (key: string, run: Run, signal?: AbortSignal): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      run.callers++;
+      const leave = () => {
+        reject(aborted(signal!));
+        if (--run.callers > 0) return;
+        if (inflight.get(key) === run) inflight.delete(key);
+        run.controller.abort(signal!.reason);
+      };
+      signal?.addEventListener("abort", leave, { once: true });
+      void run.answer.then(resolve, reject).then(() => signal?.removeEventListener("abort", leave));
+    });
 
-    const run = (async () => {
+  const shared = <T>(key: string, attempt: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (signal?.aborted) return Promise.reject(aborted(signal));
+    const pending = inflight.get(key);
+    if (pending) return join(key, pending, signal) as Promise<T>;
+
+    const controller = new AbortController();
+    const answer = (async () => {
       const cached = await cache?.get(key);
       if (cached !== undefined && cached !== null) {
         usage.cacheHits++;
         return cached as T;
       }
-      const data = await limited(() => send(attempt));
+      const data = await send(() => attempt(controller.signal), controller.signal);
       await cache?.set(key, data, cacheTtl);
       return data;
-    })().finally(() => inflight.delete(key));
+    })().finally(() => {
+      if (inflight.get(key) === run) inflight.delete(key);
+    });
+    const run: Run = { answer, controller, callers: 0 };
     inflight.set(key, run);
-    return run;
+    return join(key, run, signal) as Promise<T>;
   };
 
   return {
@@ -263,8 +358,8 @@ export const createTransport = (options: TransportOptions = {}): Transport => {
           )
         );
       const body = JSON.stringify({ query: query.replace(/\s+/g, " ").trim(), variables });
-      return shared(body, () => graphql(body, options)) as Promise<T & { withheld?: Withheld[] }>;
+      return shared(body, (signal) => graphql(body, options, signal), options.signal) as Promise<T & { withheld?: Withheld[] }>;
     },
-    get: (url, options, read) => shared(`GET ${url}`, () => plain(url, options, read))
+    get: (url, options, read) => shared(`GET ${url}`, (signal) => plain(url, options, read, signal), options.signal)
   };
 };

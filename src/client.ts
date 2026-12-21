@@ -83,10 +83,11 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
   const { includePrivate = false, ...transportOptions } = options;
   const transport = createTransport(transportOptions);
 
-  const fromUser = async <T>(login: string, fields: string, { onSkipped }: CallOptions = {}): Promise<T> => {
+  const fromUser = async <T>(login: string, fields: string, { signal, onSkipped }: CallOptions = {}): Promise<T> => {
     const data = await transport.query<{ user: T | null }>(
       `query($login: String!) { ${RATE_LIMIT} user(login: $login) { ${fields} } }`,
-      { login: checkLogin(login) }
+      { login: checkLogin(login) },
+      { signal }
     );
     if (!data.user) throw noUser(login);
     data.withheld?.forEach(({ code, message }) => onSkipped?.(new WrapGitError(code, message), login));
@@ -107,7 +108,7 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
     }
   };
 
-  const loadTotals = async (pairs: [login: string, year: number][]): Promise<(YearTotals | null)[]> => {
+  const loadTotals = async (pairs: [login: string, year: number][], signal?: AbortSignal): Promise<(YearTotals | null)[]> => {
     const fields = pairs
       .map(
         ([login, year], i) =>
@@ -115,7 +116,7 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
       )
       .join(" ");
     try {
-      const data = await transport.query<Record<string, { c: TotalsNode } | null>>(`query { ${RATE_LIMIT} ${fields} }`, {}, { several: true });
+      const data = await transport.query<Record<string, { c: TotalsNode } | null>>(`query { ${RATE_LIMIT} ${fields} }`, {}, { several: true, signal });
       return pairs.map(([, year], i) => {
         const user = data[`u${i}`];
         return user ? toTotals(year, user.c) : null;
@@ -123,17 +124,17 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
     } catch (error) {
       if (!isTooHeavy(error) || pairs.length === 1) throw error;
       const half = Math.ceil(pairs.length / 2);
-      return (await Promise.all([loadTotals(pairs.slice(0, half)), loadTotals(pairs.slice(half))])).flat();
+      return (await Promise.all([loadTotals(pairs.slice(0, half), signal), loadTotals(pairs.slice(half), signal)])).flat();
     }
   };
 
   async function totals(login: string, years: number[], options?: CallOptions): Promise<YearTotals[]>;
   async function totals(logins: string[], years: number[], options?: CallOptions): Promise<Record<string, YearTotals[]>>;
-  async function totals(login: string | string[], years: number[], { onSkipped }: CallOptions = {}) {
+  async function totals(login: string | string[], years: number[], { signal, onSkipped }: CallOptions = {}) {
     const logins = [...new Set(Array.isArray(login) ? login : [login])].map(checkLogin);
     years.forEach(checkYear);
     const pairs = logins.flatMap((l) => years.map((y): [string, number] => [l, y]));
-    const rows = (await Promise.all(chunk(pairs, TOTALS_PER_QUERY).map(loadTotals))).flat();
+    const rows = (await Promise.all(chunk(pairs, TOTALS_PER_QUERY).map((batch) => loadTotals(batch, signal)))).flat();
     const found: Record<string, YearTotals[]> = {};
     logins.forEach((l, i) => {
       const own = rows.slice(i * years.length, (i + 1) * years.length);
@@ -225,7 +226,7 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
       return pinnedItems.nodes.filter(isPresent).map(toRepository).filter((r) => includePrivate || !r.isPrivate);
     },
 
-    async viewer() {
+    async viewer({ signal } = {}) {
       const { viewer } = await transport.query<{
         viewer: { login: string } & Record<
           "organizations" | "privateRepositories" | "repositoriesContributedTo" | "pullRequests" | "issues",
@@ -236,7 +237,7 @@ export const createWrapGit = (options: WrapGitOptions = {}): WrapGit => {
         privateRepositories: repositories(privacy: PRIVATE, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) { totalCount }
         repositoriesContributedTo(contributionTypes: [COMMIT, PULL_REQUEST, ISSUE, REPOSITORY]) { totalCount }
         pullRequests { totalCount } issues { totalCount }
-      } }`);
+      } }`, {}, { signal });
       return {
         login: viewer.login,
         organizations: viewer.organizations.totalCount,

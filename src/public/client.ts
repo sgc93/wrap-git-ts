@@ -118,31 +118,31 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
   const transport = createTransport(transportOptions);
   const pageOf = calendarUrl ?? ((login, year) => `https://github.com/users/${login}/contributions?from=${year}-01-01&to=${year}-12-31`);
 
-  const get = async <T>(login: string, url: string, accept: string, read: (body: string) => T): Promise<T> => {
+  const get = async <T>(login: string, url: string, accept: string, read: (body: string) => T, signal?: AbortSignal): Promise<T> => {
     if (!quiet && !noted) {
       noted = true;
       console.info(NOTE);
     }
     try {
-      return await transport.get(url, { accept, limited: LIMITED }, read);
+      return await transport.get(url, { accept, limited: LIMITED, signal }, read);
     } catch (error) {
       if (error instanceof WrapGitError && error.code === "NOT_FOUND") throw noUser(login);
       throw error;
     }
   };
 
-  const rest = <T>(login: string, path: string): Promise<T> =>
+  const rest = <T>(login: string, path: string, signal?: AbortSignal): Promise<T> =>
     get(login, `${API}${path}`, JSON_TYPE, (body) => {
       try {
         return JSON.parse(body) as T;
       } catch (cause) {
         throw new WrapGitError("GITHUB_API_ERROR", "GitHub answered with something that is not JSON.", { cause });
       }
-    });
+    }, signal);
 
-  const loadYear = async (login: string, year: number): Promise<PublicYear> => {
+  const loadYear = async (login: string, year: number, signal?: AbortSignal): Promise<PublicYear> => {
     try {
-      return await get(login, pageOf(login, year), "text/html", (html) => parseCalendar(html, year));
+      return await get(login, pageOf(login, year), "text/html", (html) => parseCalendar(html, year), signal);
     } catch (error) {
       const blocked = error instanceof WrapGitError && error.code === "NETWORK_ERROR" && !calendarUrl && typeof document !== "undefined";
       if (!blocked) throw error;
@@ -156,10 +156,10 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
 
   async function totals(login: string, years: number[], options?: CallOptions): Promise<PublicYearTotals[]>;
   async function totals(logins: string[], years: number[], options?: CallOptions): Promise<Record<string, PublicYearTotals[]>>;
-  async function totals(login: string | string[], years: number[], { onSkipped }: CallOptions = {}) {
+  async function totals(login: string | string[], years: number[], { signal, onSkipped }: CallOptions = {}) {
     const logins = [...new Set(Array.isArray(login) ? login : [login])].map(checkLogin);
     years.forEach(checkYear);
-    const load = (l: string) => Promise.all(years.map(async (y) => ({ year: y, total: (await loadYear(l, y)).total })));
+    const load = (l: string) => Promise.all(years.map(async (y) => ({ year: y, total: (await loadYear(l, y, signal)).total })));
     if (!Array.isArray(login)) return load(login);
 
     const rows = await Promise.all(
@@ -184,8 +184,8 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
     usage: transport.usage,
     totals,
 
-    async profile(login) {
-      const user = await rest<RestUser>(login, `/users/${checkLogin(login)}`);
+    async profile(login, { signal } = {}) {
+      const user = await rest<RestUser>(login, `/users/${checkLogin(login)}`, signal);
       if (user.type !== "User") throw noUser(login);
       const first = new Date(user.created_at).getUTCFullYear();
       return {
@@ -205,18 +205,22 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
       };
     },
 
-    async year(login, year) {
-      return loadYear(checkLogin(login), checkYear(year));
+    async year(login, year, { signal } = {}) {
+      return loadYear(checkLogin(login), checkYear(year), signal);
     },
 
-    async timeline(login) {
-      const { years } = await client.profile(login);
-      return Promise.all(years.map((year) => loadYear(login, year)));
+    async timeline(login, options) {
+      const { years } = await client.profile(login, options);
+      return Promise.all(years.map((year) => loadYear(login, year, options?.signal)));
     },
 
-    async recap(login, year = new Date().getUTCFullYear()) {
+    async recap(login, year = new Date().getUTCFullYear(), options) {
       checkYear(year);
-      const [profile, current, [previous]] = await Promise.all([client.profile(login), client.year(login, year), client.totals(login, [year - 1])]);
+      const [profile, current, [previous]] = await Promise.all([
+        client.profile(login, options),
+        client.year(login, year, options),
+        client.totals(login, [year - 1], options)
+      ]);
       return {
         profile,
         year: current,
@@ -226,19 +230,23 @@ export const createPublicWrapGit = (options: PublicWrapGitOptions = {}): PublicW
       };
     },
 
-    async lifetime(login) {
-      const [profile, years, repositories] = await Promise.all([client.profile(login), client.timeline(login), client.repositories(login)]);
+    async lifetime(login, options) {
+      const [profile, years, repositories] = await Promise.all([
+        client.profile(login, options),
+        client.timeline(login, options),
+        client.repositories(login, options)
+      ]);
       return publicLifetime({ profile, years, repositories });
     },
 
-    async repositories(login, { limit = Infinity, sort = "stars" } = {}) {
+    async repositories(login, { limit = Infinity, sort = "stars", signal } = {}) {
       checkLogin(login);
       // The REST API cannot order by stars, so that order needs every page.
       const enough = sort === "stars" ? Infinity : limit;
       const order = sort === "stars" ? "pushed" : sort;
       const found: Repository[] = [];
       for (let page = 1; found.length < enough; page++) {
-        const rows = await rest<RestRepository[]>(login, `/users/${login}/repos?type=owner&sort=${order}&direction=desc&per_page=${PAGE}&page=${page}`);
+        const rows = await rest<RestRepository[]>(login, `/users/${login}/repos?type=owner&sort=${order}&direction=desc&per_page=${PAGE}&page=${page}`, signal);
         found.push(...rows.filter((r) => !r.private).map(toRepository));
         if (rows.length < PAGE) break;
       }

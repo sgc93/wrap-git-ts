@@ -8,6 +8,8 @@ export type WrapGitErrorCode =
   | "GITHUB_API_ERROR"
   | "NETWORK_ERROR"
   | "TIMEOUT"
+  /** The call's `signal` was aborted. Its reason is the error's `cause`. */
+  | "ABORTED"
   /** Public mode only: a page GitHub serves without a token no longer reads as expected. */
   | "PUBLIC_DATA_CHANGED";
 
