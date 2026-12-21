@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.3.0
+
+### Added
+
+- `signal` on every method, to cancel a call. It fails with the new code `ABORTED`. A request that other calls share goes on for them.
+- `onSkipped` on every method, called for each account or repository GitHub would not return while the rest of the answer is kept.
+- The `CallOptions` type.
+
+### Changed
+
+- `totals` for several accounts leaves out the ones that do not exist, where it used to fail for all of them. `totals` for one account still fails with `NOT_FOUND`.
+- A repository GitHub withholds, such as one behind an organisation's SAML sign-on, is left out of `profile().stars`, `repositories` and `pinned`, where it used to fail the call. Any other error still does.
+- A request waiting to be retried no longer holds one of the `concurrency` slots.
+- A short rate limit now pauses every request of the client until it ends, not only the one it hit.
+
+### Fixed
+
+- Changing the days of a public calendar changed them for later callers, because the cache handed out the same object.
+- An empty streak was one object shared by every result, so changing it in one changed them all.
+- `usage` missed the points spent on a query GitHub answered with an error.
+
 ## 4.2.0
 
 ### Added

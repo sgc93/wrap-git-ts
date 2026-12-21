@@ -1,7 +1,7 @@
 import type { Day, Rhythm, Streak } from "../types.ts";
 
 const DAY_MS = 86_400_000;
-const NO_STREAK: Streak = { length: 0, start: null, end: null };
+const noStreak = (): Streak => ({ length: 0, start: null, end: null });
 
 export const isoDay = (time: number | Date): string => new Date(time).toISOString().slice(0, 10);
 
@@ -14,7 +14,7 @@ export const toDays = (counts: number[], start: string, until = isoDay(new Date(
 };
 
 const longestRun = (days: Day[], matches: (day: Day) => boolean): Streak => {
-  let best = NO_STREAK;
+  let best = noStreak();
   let from = -1;
   days.forEach((day, i) => {
     if (!matches(day)) {
@@ -41,7 +41,7 @@ export const currentStreak = (days: Day[]): Streak => {
   let start = end;
   while (start >= 0 && days[start]!.count > 0) start--;
   const length = end - start;
-  return length > 0 ? { length, start: days[start + 1]!.date, end: days[end]!.date } : NO_STREAK;
+  return length > 0 ? { length, start: days[start + 1]!.date, end: days[end]!.date } : noStreak();
 };
 
 export const rhythm = (days: Day[]): Rhythm => {

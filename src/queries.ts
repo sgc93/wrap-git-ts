@@ -80,7 +80,7 @@ export interface ProfileNode {
   createdAt: string;
   followers: Count;
   following: Count;
-  publicRepositories: Count & { nodes: { stargazerCount: number }[] };
+  publicRepositories: Count & { nodes: ({ stargazerCount: number } | null)[] };
   organizations: Count;
   repositoriesContributedTo: Count;
   pullRequests: Count;

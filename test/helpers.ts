@@ -153,3 +153,20 @@ export const restRepository = (name: string, stars: number, extra: Record<string
   pushed_at: "2024-06-01T00:00:00Z",
   ...extra
 });
+
+export const repositoryNode = (name: string, stars: number) => ({
+  name,
+  nameWithOwner: `a/${name}`,
+  description: null,
+  url: `https://github.com/a/${name}`,
+  stargazerCount: stars,
+  forkCount: 0,
+  isPrivate: false,
+  isFork: false,
+  createdAt: "2024-03-01T00:00:00Z",
+  pushedAt: null,
+  owner: { login: "a" },
+  primaryLanguage: null,
+  issues: count(0),
+  repositoryTopics: { nodes: [] }
+});

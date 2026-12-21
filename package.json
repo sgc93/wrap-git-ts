@@ -1,6 +1,6 @@
 {
   "name": "wrap-git",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "description": "Typed, zero-dependency GitHub data, with or without a token: profiles, yearly and lifetime recaps, contributions, streaks, languages and repositories.",
   "type": "module",
   "main": "./dist/index.cjs",
